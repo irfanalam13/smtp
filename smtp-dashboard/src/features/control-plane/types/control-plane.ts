@@ -151,6 +151,8 @@ export type Submission = {
 export type SendingConfig = {
   relay_ready: boolean;
   from: string;
+  delivery_mode: "mailpit" | "relay" | "direct_mx" | "";
+  relay_tls_mode: "none" | "starttls_required" | "implicit_tls" | "";
   error?: string;
 };
 

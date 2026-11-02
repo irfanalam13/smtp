@@ -14,7 +14,8 @@ pub struct SmtpRelayConfig {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SmtpRelayMode {
-    AuthenticatedTls,
+    AuthenticatedStartTls,
+    AuthenticatedImplicitTls,
     LocalMailpit,
 }
 
@@ -174,10 +175,10 @@ impl DeliveryConfig {
         }
         if let Some(relay) = &self.smtp_relay {
             let valid = match relay.mode {
-                SmtpRelayMode::AuthenticatedTls => {
+                SmtpRelayMode::AuthenticatedStartTls | SmtpRelayMode::AuthenticatedImplicitTls => {
                     self.test_endpoint.is_none()
                         && valid_domain(&relay.host)
-                        && matches!(relay.port, 465 | 587)
+                        && relay.port != 0
                         && !relay.username.is_empty()
                         && relay.username.len() <= 512
                         && !relay.password.is_empty()
@@ -211,6 +212,7 @@ fn smtp_relay_from_env(
         optional_env("SMTP_RELAY_USERNAME")?,
         optional_env("SMTP_RELAY_PASSWORD")?,
         optional_env("SMTP_RELAY_FROM")?,
+        optional_env("SMTP_RELAY_TLS_MODE")?,
         allow_local_mailpit,
     )
 }
@@ -221,10 +223,14 @@ fn smtp_relay_from_values(
     username: Option<String>,
     password: Option<String>,
     from_address: Option<String>,
+    tls_mode: Option<String>,
     allow_local_mailpit: bool,
 ) -> Result<Option<SmtpRelayConfig>, DeliveryConfigError> {
     let values = [&host, &port, &username, &password, &from_address];
     if values.iter().all(|value| value.is_none()) {
+        if tls_mode.is_some() {
+            return Err(DeliveryConfigError::IncompleteRelay);
+        }
         return Ok(None);
     }
     if host.as_deref() == Some("127.0.0.1")
@@ -232,6 +238,7 @@ fn smtp_relay_from_values(
         && username.is_none()
         && password.is_none()
         && from_address.is_some()
+        && tls_mode.as_deref().is_none_or(|mode| mode == "none")
     {
         if !allow_local_mailpit {
             return Err(DeliveryConfigError::LocalMailpitDevelopmentOnly);
@@ -256,13 +263,24 @@ fn smtp_relay_from_values(
     let username = username.ok_or(DeliveryConfigError::IncompleteRelay)?;
     let password = password.ok_or(DeliveryConfigError::IncompleteRelay)?;
     let from_address = from_address.ok_or(DeliveryConfigError::IncompleteRelay)?;
+    let mode = match tls_mode.as_deref() {
+        Some("starttls_required") => SmtpRelayMode::AuthenticatedStartTls,
+        Some("implicit_tls") => SmtpRelayMode::AuthenticatedImplicitTls,
+        Some("none") => return Err(DeliveryConfigError::InvalidRelay),
+        Some(_) => return Err(DeliveryConfigError::InvalidSetting("SMTP_RELAY_TLS_MODE")),
+        None => match port {
+            587 => SmtpRelayMode::AuthenticatedStartTls,
+            465 => SmtpRelayMode::AuthenticatedImplicitTls,
+            _ => return Err(DeliveryConfigError::MissingRelayTlsMode),
+        },
+    };
     Ok(Some(SmtpRelayConfig {
         host,
         port,
         username,
         password,
         from_address,
-        mode: SmtpRelayMode::AuthenticatedTls,
+        mode,
     }))
 }
 
@@ -340,6 +358,8 @@ pub enum DeliveryConfigError {
     MissingDkimKeyDir,
     #[error("SMTP relay settings must be configured together")]
     IncompleteRelay,
+    #[error("SMTP_RELAY_TLS_MODE is required for nonstandard authenticated relay ports")]
+    MissingRelayTlsMode,
     #[error("unauthenticated Mailpit delivery is available only in development")]
     LocalMailpitDevelopmentOnly,
     #[error("invalid SMTP relay configuration")]
@@ -366,7 +386,7 @@ mod tests {
             username: "user".into(),
             password: "secret-password".into(),
             from_address: "sender@example.test".into(),
-            mode: SmtpRelayMode::AuthenticatedTls,
+            mode: SmtpRelayMode::AuthenticatedStartTls,
         };
         let debug = format!("{relay:?}");
         assert!(!debug.contains("secret-password"));
@@ -383,7 +403,7 @@ mod tests {
                 username: "user".into(),
                 password: "secret".into(),
                 from_address: "sender@example.test".into(),
-                mode: SmtpRelayMode::AuthenticatedTls,
+                mode: SmtpRelayMode::AuthenticatedStartTls,
             }),
             ..DeliveryConfig::default()
         };
@@ -399,6 +419,7 @@ mod tests {
             None,
             None,
             from.clone(),
+            Some("none".into()),
             true,
         )
         .expect("development Mailpit config");
@@ -413,6 +434,7 @@ mod tests {
                 None,
                 None,
                 from.clone(),
+                Some("none".into()),
                 false,
             )
             .is_err()
@@ -424,6 +446,7 @@ mod tests {
                 Some("unexpected".into()),
                 None,
                 from,
+                Some("none".into()),
                 true,
             )
             .is_err()
@@ -447,6 +470,82 @@ mod tests {
         assert!(matches!(
             config.validate(),
             Err(DeliveryConfigError::InvalidRelay)
+        ));
+    }
+
+    #[test]
+    fn authenticated_relay_accepts_explicit_tls_mode_on_nonstandard_ports() {
+        let starttls = smtp_relay_from_values(
+            Some("relay.example.test".into()),
+            Some("2526".into()),
+            Some("user".into()),
+            Some("password".into()),
+            Some("sender@example.test".into()),
+            Some("starttls_required".into()),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(starttls.mode, SmtpRelayMode::AuthenticatedStartTls);
+
+        let implicit_tls = smtp_relay_from_values(
+            Some("relay.example.test".into()),
+            Some("2465".into()),
+            Some("user".into()),
+            Some("password".into()),
+            Some("sender@example.test".into()),
+            Some("implicit_tls".into()),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(implicit_tls.mode, SmtpRelayMode::AuthenticatedImplicitTls);
+    }
+
+    #[test]
+    fn relay_tls_mode_is_required_and_never_accepts_plaintext_authentication() {
+        let values = (
+            Some("relay.example.test".into()),
+            Some("2526".into()),
+            Some("user".into()),
+            Some("password".into()),
+            Some("sender@example.test".into()),
+        );
+        assert!(matches!(
+            smtp_relay_from_values(
+                values.0.clone(),
+                values.1.clone(),
+                values.2.clone(),
+                values.3.clone(),
+                values.4.clone(),
+                None,
+                false,
+            ),
+            Err(DeliveryConfigError::MissingRelayTlsMode)
+        ));
+        assert!(matches!(
+            smtp_relay_from_values(
+                values.0.clone(),
+                values.1.clone(),
+                values.2.clone(),
+                values.3.clone(),
+                values.4.clone(),
+                Some("none".into()),
+                false,
+            ),
+            Err(DeliveryConfigError::InvalidRelay)
+        ));
+        assert!(matches!(
+            smtp_relay_from_values(
+                values.0,
+                values.1,
+                values.2,
+                values.3,
+                values.4,
+                Some("starttls".into()),
+                false,
+            ),
+            Err(DeliveryConfigError::InvalidSetting("SMTP_RELAY_TLS_MODE"))
         ));
     }
 

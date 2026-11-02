@@ -127,6 +127,8 @@ export function useControlPlaneDashboard() {
   const [sendingConfig, setSendingConfig] = useState<SendingConfig>({
     relay_ready: false,
     from: "",
+    delivery_mode: "",
+    relay_tls_mode: "",
   });
   const [activitySubmissionId, setActivitySubmissionId] = useState("");
   const [submissionAttempts, setSubmissionAttempts] = useState<
@@ -316,6 +318,8 @@ export function useControlPlaneDashboard() {
         setSendingConfig({
           relay_ready: false,
           from: "",
+          delivery_mode: "",
+          relay_tls_mode: "",
           error: messageOf(sendingConfigResult.error),
         });
       }

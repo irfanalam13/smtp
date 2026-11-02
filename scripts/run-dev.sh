@@ -145,6 +145,7 @@ local_mailpit=false
 if [[ "$APP_ENVIRONMENT" == "development" &&
   "${SMTP_RELAY_HOST:-}" == "127.0.0.1" &&
   "${SMTP_RELAY_PORT:-}" == "1025" &&
+  ( -z "${SMTP_RELAY_TLS_MODE:-}" || "${SMTP_RELAY_TLS_MODE}" == "none" ) &&
   -z "${SMTP_RELAY_USERNAME:-}" &&
   -z "${SMTP_RELAY_PASSWORD:-}" &&
   -n "${SMTP_RELAY_FROM:-}" ]]; then
@@ -161,12 +162,25 @@ fi
 if [[ "$worker_enabled" == true && "$local_mailpit" != true &&
   ( -n "${SMTP_RELAY_HOST:-}" || -n "${SMTP_RELAY_PORT:-}" ||
     -n "${SMTP_RELAY_USERNAME:-}" || -n "${SMTP_RELAY_PASSWORD:-}" ||
-    -n "${SMTP_RELAY_FROM:-}" ) ]]; then
+    -n "${SMTP_RELAY_FROM:-}" || -n "${SMTP_RELAY_TLS_MODE:-}" ) ]]; then
   if [[ -z "${SMTP_RELAY_PORT:-}" || -z "${SMTP_RELAY_USERNAME:-}" ||
     -z "${SMTP_RELAY_PASSWORD:-}" || -z "${SMTP_RELAY_FROM:-}" ]]; then
     printf 'SMTP relay delivery requires host, port, username, password, and From settings in .env.\n' >&2
     exit 1
   fi
+  case "${SMTP_RELAY_TLS_MODE:-}" in
+    starttls_required|implicit_tls) ;;
+    "")
+      if [[ "${SMTP_RELAY_PORT}" != "465" && "${SMTP_RELAY_PORT}" != "587" ]]; then
+        printf 'Set SMTP_RELAY_TLS_MODE=starttls_required or implicit_tls for nonstandard relay ports.\n' >&2
+        exit 1
+      fi
+      ;;
+    *)
+      printf 'Authenticated SMTP relays require SMTP_RELAY_TLS_MODE=starttls_required or implicit_tls.\n' >&2
+      exit 1
+      ;;
+  esac
 fi
 
 # Port conflict detection before launching services

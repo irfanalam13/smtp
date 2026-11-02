@@ -217,7 +217,8 @@ async fn deliver_via_relay(
         smtp_port = relay.port,
         "connected to SMTP relay"
     );
-    let mut transport = if relay.mode == SmtpRelayMode::AuthenticatedTls && relay.port == 465 {
+    let authenticated = relay.mode != SmtpRelayMode::LocalMailpit;
+    let mut transport = if relay.mode == SmtpRelayMode::AuthenticatedImplicitTls {
         SmtpTransport::Tls(Box::new(tls_connect(stream, &relay.host, config).await?))
     } else {
         SmtpTransport::Plain(stream)
@@ -234,7 +235,7 @@ async fn deliver_via_relay(
     if ehlo.code != 250 {
         return Err(DeliveryError::Protocol("relay rejected EHLO".into()));
     }
-    if relay.mode == SmtpRelayMode::AuthenticatedTls && relay.port == 587 {
+    if relay.mode == SmtpRelayMode::AuthenticatedStartTls {
         if !ehlo
             .lines
             .iter()
@@ -265,7 +266,7 @@ async fn deliver_via_relay(
         }
     }
 
-    if relay.mode == SmtpRelayMode::AuthenticatedTls {
+    if authenticated {
         let credentials = STANDARD.encode(format!("\0{}\0{}", relay.username, relay.password));
         send_command(
             &mut reader,
@@ -759,9 +760,12 @@ async fn tls_connect(
 ) -> Result<TlsStream<TcpStream>, DeliveryError> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls_config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls_config =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| DeliveryError::Tls)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_config));
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| DeliveryError::Tls)?;
@@ -786,7 +790,11 @@ mod tests {
     use uuid::Uuid;
 
     use super::deliver;
-    use crate::{config::DeliveryConfig, dns::DnsResolver, outcome::DeliveryOutcome};
+    use crate::{
+        config::{DeliveryConfig, SmtpRelayConfig, SmtpRelayMode},
+        dns::DnsResolver,
+        outcome::{DeliveryError, DeliveryOutcome},
+    };
 
     fn job(body: &[u8]) -> ClaimedJob {
         ClaimedJob {
@@ -881,6 +889,98 @@ mod tests {
             super::RecipientDeliveryStatus::TemporaryFailure
         );
         assert_eq!(report.recipients[0].smtp_code, Some(451));
+    }
+
+    #[tokio::test]
+    async fn records_permanent_final_response_per_recipient() {
+        let endpoint = fixture("550 rejected\r\n", false).await;
+        let report = deliver(&job(b"body"), &config(endpoint), &DnsResolver::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            report.outcome,
+            DeliveryOutcome::PermanentFailure {
+                code: None,
+                category: "permanent_delivery"
+            }
+        );
+        assert_eq!(
+            report.recipients[0].status,
+            super::RecipientDeliveryStatus::PermanentFailure
+        );
+        assert_eq!(report.recipients[0].smtp_code, Some(550));
+    }
+
+    #[tokio::test]
+    async fn required_starttls_is_never_downgraded_when_server_omits_capability() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            write_half.write_all(b"220 fixture\r\n").await.unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("EHLO "), "unexpected command: {line}");
+            write_half.write_all(b"250 fixture\r\n").await.unwrap();
+            line.clear();
+            let bytes = reader.read_line(&mut line).await.unwrap();
+            assert_eq!(
+                bytes, 0,
+                "client sent SMTP commands without required STARTTLS"
+            );
+        });
+        let mut relay_config = config(address);
+        relay_config.test_endpoint = None;
+        relay_config.allow_loopback_test_destinations = false;
+        relay_config.smtp_relay = Some(SmtpRelayConfig {
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            username: "relay-user".into(),
+            password: "relay-password".into(),
+            from_address: "sender@example.test".into(),
+            mode: SmtpRelayMode::AuthenticatedStartTls,
+        });
+
+        let result = deliver(&job(b"body"), &relay_config, &DnsResolver::default()).await;
+        assert!(matches!(result, Err(DeliveryError::Tls)));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn implicit_tls_starts_tls_before_smtp_greeting_or_authentication() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut record_header = [0; 5];
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::io::AsyncReadExt::read_exact(&mut stream, &mut record_header),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(record_header[0], 0x16, "client did not start with TLS");
+            assert_eq!(record_header[1], 0x03, "unexpected TLS record version");
+            assert!((0x01..=0x04).contains(&record_header[2]));
+        });
+        let mut relay_config = config(address);
+        relay_config.test_endpoint = None;
+        relay_config.allow_loopback_test_destinations = false;
+        relay_config.smtp_relay = Some(SmtpRelayConfig {
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            username: "relay-user".into(),
+            password: "relay-password".into(),
+            from_address: "sender@example.test".into(),
+            mode: SmtpRelayMode::AuthenticatedImplicitTls,
+        });
+
+        let result = deliver(&job(b"body"), &relay_config, &DnsResolver::default()).await;
+        assert!(matches!(result, Err(DeliveryError::Tls)));
+        server.await.unwrap();
     }
 
     #[tokio::test]

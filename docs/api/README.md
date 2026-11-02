@@ -176,10 +176,17 @@ deterministic test processor but is not a declared executable target and is
 not launched by the local runner. No remote SMTP acceptance is represented as
 inbox placement.
 
-`GET /v1/sending/config` reports sanitized configuration readiness. The local
-Mailpit profile is restricted to development and loopback. Authenticated SMTP
-relay and direct-MX modes are server-configured; provider-specific Brevo/Gmail
-profiles and a provider connection-test endpoint are not yet implemented.
+`GET /v1/sending/config` reports sanitized configuration readiness, selected
+transport, and relay TLS mode without credentials. The local Mailpit profile
+is restricted to development and loopback. Authenticated SMTP relay settings
+are server-configured; ports 465 and 587 retain their implicit-TLS and required
+STARTTLS defaults for compatibility. Other relay ports require explicit
+`SMTP_RELAY_TLS_MODE=implicit_tls` or `starttls_required`. Authenticated relay
+traffic never falls back to plaintext. Provider-specific Brevo/Gmail profiles
+and a provider connection-test endpoint are not implemented; use the generic
+authenticated relay settings with credentials supplied by the operator.
+The dashboard displays the configured transport and TLS mode, but never
+receives relay credentials.
 
 The dashboard proxies `/api/backend/*` to the server-side `API_URL` origin
 (default `http://127.0.0.1:8080` in development) to keep browser requests

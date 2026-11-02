@@ -72,10 +72,23 @@ export function SendEmailView({
 }: SendEmailViewProps) {
   const [showCc, setShowCc] = useState(Boolean(cc));
   const [showBcc, setShowBcc] = useState(Boolean(bcc));
+  const transportDescription =
+    sendingConfig.delivery_mode === "mailpit"
+      ? "Mailpit local capture"
+      : sendingConfig.delivery_mode === "direct_mx"
+        ? "Direct MX delivery"
+        : sendingConfig.delivery_mode === "relay"
+          ? `Authenticated SMTP relay (${sendingConfig.relay_tls_mode.replaceAll("_", " ")})`
+          : "";
   return (
     <div className="send-grid">
       <section className="panel composer-panel">
         <PanelHeading title="New message" />
+        {sendingConfig.relay_ready && transportDescription && (
+          <p className="subtle-copy" role="status">
+            Sending through: {transportDescription}
+          </p>
+        )}
         {!sendingConfig.relay_ready && (
           <div className="subtle-callout" role="status">
             {sendingConfig.error

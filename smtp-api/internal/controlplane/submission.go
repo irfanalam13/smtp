@@ -684,9 +684,10 @@ func (h Handler) sendingConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	from := strings.TrimSpace(os.Getenv("SMTP_RELAY_FROM"))
 	JSON(w, http.StatusOK, map[string]any{
-		"relay_ready":   smtpRelayReady(),
-		"delivery_mode": submissionDeliveryMode(),
-		"from":          from,
+		"relay_ready":    smtpRelayReady(),
+		"delivery_mode":  submissionDeliveryMode(),
+		"from":           from,
+		"relay_tls_mode": relayTLSMode(),
 	})
 }
 
@@ -705,7 +706,7 @@ func submissionDeliveryMode() string {
 		return "relay"
 	}
 	// A direct-MX deployment must not carry a partial relay configuration.
-	for _, name := range []string{"SMTP_RELAY_HOST", "SMTP_RELAY_PORT", "SMTP_RELAY_USERNAME", "SMTP_RELAY_PASSWORD", "SMTP_RELAY_FROM"} {
+	for _, name := range []string{"SMTP_RELAY_HOST", "SMTP_RELAY_PORT", "SMTP_RELAY_USERNAME", "SMTP_RELAY_PASSWORD", "SMTP_RELAY_FROM", "SMTP_RELAY_TLS_MODE"} {
 		if strings.TrimSpace(os.Getenv(name)) != "" {
 			return ""
 		}
@@ -723,16 +724,18 @@ func smtpRelayReady() bool {
 	username := os.Getenv("SMTP_RELAY_USERNAME")
 	password := os.Getenv("SMTP_RELAY_PASSWORD")
 	from := strings.TrimSpace(os.Getenv("SMTP_RELAY_FROM"))
-	if err != nil {
+	tlsMode := relayTLSMode()
+	if err != nil || port < 1 || port > 65535 {
 		return false
 	}
 	localMailpit := strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENVIRONMENT")), "development") &&
 		host == "127.0.0.1" &&
 		port == 1025 &&
+		(tlsMode == "" || tlsMode == "none") &&
 		username == "" &&
 		password == ""
 	authenticatedRelay := validRelayHostname(host) &&
-		(port == 465 || port == 587) &&
+		(tlsMode == "starttls_required" || tlsMode == "implicit_tls") &&
 		username != "" && len(username) <= 512 &&
 		password != "" && len(password) <= 512 &&
 		len(username)+len(password)+2 <= 360 &&
@@ -740,6 +743,21 @@ func smtpRelayReady() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("SMTP_DELIVERY_ENABLED")), "true") &&
 		(localMailpit || authenticatedRelay) &&
 		validSubmissionAddress(from)
+}
+
+func relayTLSMode() string {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("SMTP_RELAY_TLS_MODE")))
+	if mode != "" {
+		return mode
+	}
+	switch strings.TrimSpace(os.Getenv("SMTP_RELAY_PORT")) {
+	case "465":
+		return "implicit_tls"
+	case "587":
+		return "starttls_required"
+	default:
+		return ""
+	}
 }
 
 func validRelayHostname(host string) bool {

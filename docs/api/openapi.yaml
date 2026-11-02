@@ -1284,7 +1284,7 @@ paths:
   /v1/sending/config:
     get:
       summary: Get the authenticated SMTP sending configuration status
-      description: Returns whether the server-side shared SMTP relay is ready and its permitted From address. Credentials are never returned.
+      description: Returns whether the server-side SMTP relay is ready, its TLS mode, and permitted From address. Credentials are never returned.
       tags: [Control plane]
       responses:
         "200":
@@ -1293,10 +1293,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [relay_ready, from]
+                required: [relay_ready, from, delivery_mode, relay_tls_mode]
                 properties:
                   relay_ready: { type: boolean }
                   from: { type: string, format: email }
+                  delivery_mode: { type: string, enum: [mailpit, relay, direct_mx, ""] }
+                  relay_tls_mode: { type: string, enum: [none, starttls_required, implicit_tls, ""] }
         "401": { $ref: "#/components/responses/Unauthorized" }
   /v1/submissions:
     get:

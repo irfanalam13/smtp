@@ -391,6 +391,7 @@ func TestSendingConfigReportsRelayReadinessWithoutReturningCredentials(t *testin
 	t.Setenv("SMTP_RELAY_USERNAME", "private-login")
 	t.Setenv("SMTP_RELAY_PASSWORD", "private-password")
 	t.Setenv("SMTP_RELAY_FROM", "sender@example.test")
+	t.Setenv("SMTP_RELAY_TLS_MODE", "starttls_required")
 
 	handler := Handler{Store: NewStore(), DevMode: true}.Routes()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sending/config", nil)
@@ -402,6 +403,7 @@ func TestSendingConfigReportsRelayReadinessWithoutReturningCredentials(t *testin
 	}
 	if !strings.Contains(response.Body.String(), `"relay_ready":true`) ||
 		!strings.Contains(response.Body.String(), `"from":"sender@example.test"`) ||
+		!strings.Contains(response.Body.String(), `"relay_tls_mode":"starttls_required"`) ||
 		strings.Contains(response.Body.String(), "private-login") ||
 		strings.Contains(response.Body.String(), "private-password") {
 		t.Fatalf("sending config leaked credentials or omitted readiness: %s", response.Body)
@@ -415,6 +417,7 @@ func TestLocalMailpitRelayReadinessIsDevelopmentOnly(t *testing.T) {
 	t.Setenv("SMTP_RELAY_USERNAME", "")
 	t.Setenv("SMTP_RELAY_PASSWORD", "")
 	t.Setenv("SMTP_RELAY_FROM", "sender@example.test")
+	t.Setenv("SMTP_RELAY_TLS_MODE", "none")
 
 	t.Setenv("APP_ENVIRONMENT", "development")
 	if !smtpRelayReady() {
@@ -440,6 +443,7 @@ func TestSubmissionDeliveryModeSupportsDirectMXWithoutRelayCredentials(t *testin
 	t.Setenv("SMTP_RELAY_USERNAME", "")
 	t.Setenv("SMTP_RELAY_PASSWORD", "")
 	t.Setenv("SMTP_RELAY_FROM", "")
+	t.Setenv("SMTP_RELAY_TLS_MODE", "")
 	t.Setenv("SMTP_DELIVERY_ALLOWLIST", "example.test")
 	t.Setenv("SMTP_DKIM_KEY_DIR", "/run/secrets/dkim")
 	if got := submissionDeliveryMode(); got != "direct_mx" {
@@ -455,6 +459,7 @@ func TestEmailSendAliasUsesDurableQueueAndHonestAcceptanceStatus(t *testing.T) {
 	t.Setenv("SMTP_RELAY_USERNAME", "")
 	t.Setenv("SMTP_RELAY_PASSWORD", "")
 	t.Setenv("SMTP_RELAY_FROM", "sender@example.test")
+	t.Setenv("SMTP_RELAY_TLS_MODE", "none")
 	t.Setenv("SMTP_DELIVERY_ALLOWLIST", "")
 	t.Setenv("SMTP_DKIM_KEY_DIR", "")
 	handler := Handler{Store: NewStore(), DevMode: true}.Routes()
@@ -469,9 +474,32 @@ func TestEmailSendAliasUsesDurableQueueAndHonestAcceptanceStatus(t *testing.T) {
 		if response.Code != http.StatusServiceUnavailable {
 			t.Fatalf("%s without PostgreSQL returned %d: %s", path, response.Code, response.Body)
 		}
+
 		if !strings.Contains(strings.ToLower(response.Body.String()), "submission_unavailable") {
 			t.Fatalf("%s did not report durable queue unavailability: %s", path, response.Body)
 		}
+	}
+}
+
+func TestAuthenticatedRelayRequiresExplicitTlsModeForCustomPort(t *testing.T) {
+	t.Setenv("SMTP_DELIVERY_ENABLED", "true")
+	t.Setenv("SMTP_RELAY_HOST", "relay.example.test")
+	t.Setenv("SMTP_RELAY_PORT", "2526")
+	t.Setenv("SMTP_RELAY_USERNAME", "relay-user")
+	t.Setenv("SMTP_RELAY_PASSWORD", "relay-password")
+	t.Setenv("SMTP_RELAY_FROM", "sender@example.test")
+	t.Setenv("SMTP_RELAY_TLS_MODE", "")
+	if smtpRelayReady() {
+		t.Fatal("custom relay port without an explicit TLS mode must not be ready")
+	}
+
+	t.Setenv("SMTP_RELAY_TLS_MODE", "starttls_required")
+	if !smtpRelayReady() {
+		t.Fatal("custom relay with explicit required STARTTLS should be ready")
+	}
+	t.Setenv("SMTP_RELAY_TLS_MODE", "none")
+	if smtpRelayReady() {
+		t.Fatal("authenticated relays must never allow plaintext")
 	}
 }
 

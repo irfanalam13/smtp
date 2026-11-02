@@ -68,6 +68,10 @@ Phases 01–10 is in the [phase integration review](phase-integration.md).
   PostgreSQL queue persistence, real-worker delivery, Mailpit capture, and
   persisted status/recipient/attempt APIs. This proves remote SMTP acceptance
   in the local test profile, not inbox placement or external-provider readiness.
+- Generic authenticated SMTP relay configuration supports required STARTTLS
+  or implicit TLS, explicit TLS selection on nonstandard ports, and sanitized
+  transport status. Tests cover no downgrade when STARTTLS is absent and
+  temporary/permanent SMTP outcome classification.
 - Tenant, domain, API-key, role, scope, and audit foundations.
 - M08 mailbox data-plane service with signed Go-to-Rust requests, mailbox and
   alias/permission administration, folder and message mutations, quota

@@ -31,7 +31,8 @@ impl<R: Resolver> SmtpProcessor<R> {
         }
         let expected_mode = if let Some(relay) = &self.config.smtp_relay {
             match relay.mode {
-                crate::config::SmtpRelayMode::AuthenticatedTls => "relay",
+                crate::config::SmtpRelayMode::AuthenticatedStartTls
+                | crate::config::SmtpRelayMode::AuthenticatedImplicitTls => "relay",
                 crate::config::SmtpRelayMode::LocalMailpit => "mailpit",
             }
         } else {
