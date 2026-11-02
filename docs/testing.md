@@ -53,6 +53,12 @@ checks the attachment SHA-256 digest reported by Mailpit against the submitted
 bytes. It does not require external SMTP credentials. Do not point it at
 non-local or non-disposable data.
 
+The Rust delivery tests use local fake SMTP peers to verify connection
+refusal, required STARTTLS capability and command rejection, implicit-TLS
+handshake initiation, recipient-level temporary/permanent failures, final
+4xx/5xx classification, partial recipient acceptance, and ambiguous disconnect
+after DATA. No remote SMTP provider is contacted by these tests.
+
 ## What is not covered yet
 
 - Production identity-provider provisioning and provider-backed OAuth flows.

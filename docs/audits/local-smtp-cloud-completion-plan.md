@@ -32,8 +32,10 @@ Documentation was treated as a lead, not as implementation evidence.
 - Authenticated relay modes now explicitly distinguish required STARTTLS
   from implicit TLS, allow operator-selected nonstandard ports only with an
   explicit mode, reject plaintext auth, and expose only a sanitized mode to
-  the dashboard. Fake SMTP tests assert no commands are sent without the
-  negotiated TLS policy and classify final 4xx/5xx replies correctly.
+  the dashboard. Deterministic SMTP tests cover connection refusal, missing
+  and rejected STARTTLS, implicit-TLS handshake initiation, per-recipient 4xx
+  and 5xx rejection, final 4xx/5xx, partial recipient acceptance, and
+  ambiguous post-DATA disconnects.
 - The HTTP API registers legacy `/v1/submissions` routes and the new
   `/v1/emails`, `/v1/emails/send`, `/v1/emails/{id}`,
   `/v1/emails/{id}/events`, and `/v1/emails/{id}/recipients` routes.
@@ -76,7 +78,7 @@ that requirement exists. A build alone does not establish end-to-end behavior.
 | MIME generation and payload validation | `submission.go` creates bounded multipart/alternative and multipart/mixed MIME; `smtp-core/src/message/mime.rs` parses canonical MIME | VERIFIED (unit tests and Mailpit text/HTML/attachment E2E) | Add broader SMTP interoperability coverage. |
 | Delivery state and recipient results | Queue/delivery schema under `smtp-storage/postgres`; `/v1/submissions` and `/v1/emails/*` handlers | VERIFIED for submitted-message path | Persisted status, recipient result, and attempt history were read after SMTP acceptance. Extend coverage to broader event sources and retry/failure classes. |
 | Global PostgreSQL migration validation | `smtp-storage/postgres/*`; `scripts/stage-migrations.sh`; `scripts/validate-migrations.sh` | VERIFIED (44 migrations applied) | Preserve unique migration versions and never rewrite applied history; validate future schema changes using disposable PostgreSQL. |
-| Delivery transport/provider selection | `smtp-delivery/src/outbound/config.rs`, `client.rs`; Go `smtpRelayReady` and `submissionDeliveryMode` | TESTED (Mailpit, generic STARTTLS/implicit-TLS relay config, direct MX) | Generic authenticated relays accept explicit TLS modes and arbitrary ports; legacy 465/587 inference remains. Fake-server tests verify implicit TLS starts before SMTP and required STARTTLS cannot be downgraded; 4xx/5xx outcome tests pass. Named provider presets, full successful authenticated-TLS fake-server handshake, and a provider test endpoint remain. |
+| Delivery transport/provider selection | `smtp-delivery/src/outbound/config.rs`, `client.rs`; Go `smtpRelayReady` and `submissionDeliveryMode` | TESTED (Mailpit, generic STARTTLS/implicit-TLS relay config, direct MX) | Generic authenticated relays accept explicit TLS modes and arbitrary ports; legacy 465/587 inference remains. Fake-server tests verify implicit TLS starts before SMTP and required STARTTLS cannot be downgraded; connection refusal, 4xx/5xx, partial acceptance, and uncertain final outcomes are covered. Named provider presets, successful authenticated TLS against a trusted fake server, and an active provider test endpoint remain. |
 | Real worker lifecycle | `smtp-delivery/src/main.rs`; `smtp-delivery/src/outbound/worker.rs`; `scripts/run-dev.sh` | TESTED (real worker started and processed the E2E message) | Exercise process restart/lease recovery and graceful drain end-to-end. Do not expose the unconfigured queue test processor as a binary. |
 | Local services and bootstrap | `scripts/bootstrap-dev.sh`, `scripts/run-dev.sh`, `compose.yaml`, `.env.example`, Makefile | TESTED (bootstrap/build, verifier, and `run-dev.sh --worker` startup with service readiness) | Cover Ctrl-C cleanup, port conflicts, and dedicated worker/provider readiness diagnostics. |
 | Mailpit proof | `scripts/verify-mailpit.py`; runner Mailpit launch path | VERIFIED (all 12 verification stages passed, including SHA-256 attachment integrity) | Add broader provider-failure assertions; external-provider credentials remain optional and absent from CI. |

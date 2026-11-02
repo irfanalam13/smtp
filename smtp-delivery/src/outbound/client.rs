@@ -912,6 +912,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn classifies_temporary_and_permanent_rcpt_failures_per_recipient() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            write_half.write_all(b"220 fixture\r\n").await.unwrap();
+            let mut line = String::new();
+            for expected in ["EHLO", "MAIL FROM"] {
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(expected), "unexpected command: {line}");
+                write_half.write_all(b"250 ok\r\n").await.unwrap();
+            }
+            for (recipient, response) in [
+                ("temporary@example.test", "450 try later\r\n"),
+                ("permanent@example.test", "550 no such user\r\n"),
+            ] {
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.contains(recipient), "unexpected command: {line}");
+                write_half.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let mut batch = job(b"body");
+        batch.recipients = vec![
+            "temporary@example.test".into(),
+            "permanent@example.test".into(),
+        ];
+        let report = deliver(&batch, &config(endpoint), &DnsResolver::default())
+            .await
+            .unwrap();
+        assert_eq!(report.recipients[0].smtp_code, Some(450));
+        assert_eq!(
+            report.recipients[0].status,
+            super::RecipientDeliveryStatus::TemporaryFailure
+        );
+        assert_eq!(report.recipients[1].smtp_code, Some(550));
+        assert_eq!(
+            report.recipients[1].status,
+            super::RecipientDeliveryStatus::PermanentFailure
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_connection_refusal_is_not_reported_as_success() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        drop(listener);
+        let mut relay_config = config(endpoint);
+        relay_config.test_endpoint = None;
+        relay_config.allow_loopback_test_destinations = false;
+        relay_config.smtp_relay = Some(SmtpRelayConfig {
+            host: "127.0.0.1".into(),
+            port: endpoint.port(),
+            username: "relay-user".into(),
+            password: "relay-password".into(),
+            from_address: "sender@example.test".into(),
+            mode: SmtpRelayMode::AuthenticatedStartTls,
+        });
+
+        let error = match deliver(&job(b"body"), &relay_config, &DnsResolver::default()).await {
+            Ok(_) => panic!("connection refusal must fail"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, DeliveryError::ConnectTimeout));
+    }
+
+    #[tokio::test]
+    async fn relay_rejection_of_starttls_is_reported_without_plaintext_fallback() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            write_half.write_all(b"220 fixture\r\n").await.unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("EHLO "), "unexpected command: {line}");
+            write_half
+                .write_all(b"250-fixture\r\n250 STARTTLS\r\n")
+                .await
+                .unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "STARTTLS\r\n");
+            write_half
+                .write_all(b"454 TLS temporarily unavailable\r\n")
+                .await
+                .unwrap();
+            line.clear();
+            assert_eq!(
+                reader.read_line(&mut line).await.unwrap(),
+                0,
+                "client attempted SMTP authentication after STARTTLS rejection"
+            );
+        });
+        let mut relay_config = config(address);
+        relay_config.test_endpoint = None;
+        relay_config.allow_loopback_test_destinations = false;
+        relay_config.smtp_relay = Some(SmtpRelayConfig {
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            username: "relay-user".into(),
+            password: "relay-password".into(),
+            from_address: "sender@example.test".into(),
+            mode: SmtpRelayMode::AuthenticatedStartTls,
+        });
+
+        let result = deliver(&job(b"body"), &relay_config, &DnsResolver::default()).await;
+        assert!(matches!(result, Err(DeliveryError::Tls)));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn required_starttls_is_never_downgraded_when_server_omits_capability() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
