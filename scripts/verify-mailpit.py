@@ -48,6 +48,9 @@ def log_warn(msg):
 def log_err(msg):
     print(f"  {RED}✗{RESET} {msg}")
 
+def normalize_newlines(value):
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
 def read_env():
     env = {}
     if not os.path.exists(".env"):
@@ -343,17 +346,27 @@ def main():
         idempotency_key = f"e2e-mailpit-{int(time.time())}-{unique_id[:8]}"
         test_subject = f"Mailpit E2E Verification {time.strftime('%Y-%m-%d %H:%M:%S')} {unique_id[:6]}"
         test_body = f"Automated end-to-end delivery verification via Mailpit.\nUnique ID: {unique_id}"
+        test_html = f"<html><body><p>{test_body}</p></body></html>"
+        attachment_content = f"Mailpit attachment integrity check: {unique_id}".encode("utf-8")
+        attachment_base64 = base64.b64encode(attachment_content).decode("ascii")
+        attachment_filename = f"mailpit-e2e-{unique_id[:8]}.txt"
 
         # Test A: Authorized Submission for Tenant A
         payload_a = json.dumps({
             "from": "smtp-test@example.test",
             "to": ["recipient@example.test"],
             "subject": test_subject,
-            "text": test_body
+            "text": test_body,
+            "html": test_html,
+            "attachments": [{
+                "filename": attachment_filename,
+                "content_type": "text/plain",
+                "content_base64": attachment_base64
+            }]
         }).encode("utf-8")
 
         req = urllib.request.Request(
-            "http://127.0.0.1:8080/v1/submissions",
+            "http://127.0.0.1:8080/v1/emails/send",
             data=payload_a,
             headers={
                 "Content-Type": "application/json",
@@ -367,8 +380,11 @@ def main():
                 log_err(f"Expected HTTP 202 for submission, got {resp.status}")
                 return 1
             res_data = json.loads(resp.read().decode())
-            submission_id = res_data["submission"]["id"]
-            log_ok(f"API accepted submission: {submission_id} (HTTP 202 Accepted, created={res_data.get('created')})")
+            submission_id = res_data["id"]
+            if res_data.get("status") != "queued":
+                log_err(f"Send API returned unexpected status: {res_data}")
+                return 1
+            log_ok(f"API accepted submission: {submission_id} (HTTP 202 Accepted, status=queued)")
 
         # Verify DB persistence
         msg_row = psql_query(db_url, f"SELECT tenant_id || '|' || sender_domain || '|' || delivery_mode FROM mail_messages WHERE id = '{submission_id}'")
@@ -381,7 +397,7 @@ def main():
         # Test B: Idempotency Verification
         # B1: Exact duplicate replay
         req_dup = urllib.request.Request(
-            "http://127.0.0.1:8080/v1/submissions",
+            "http://127.0.0.1:8080/v1/emails/send",
             data=payload_a,
             headers={
                 "Content-Type": "application/json",
@@ -392,8 +408,8 @@ def main():
         )
         with urllib.request.urlopen(req_dup, timeout=5.0) as resp:
             dup_data = json.loads(resp.read().decode())
-            if dup_data["submission"]["id"] == submission_id and dup_data["created"] is False:
-                log_ok("Idempotency replay verified: returned original submission with created=false")
+            if dup_data.get("id") == submission_id and dup_data.get("status") == "queued":
+                log_ok("Idempotency replay verified: returned the original queued message")
             else:
                 log_err(f"Idempotency replay failed: {dup_data}")
                 return 1
@@ -406,7 +422,7 @@ def main():
             "text": "Different content"
         }).encode("utf-8")
         req_conflict = urllib.request.Request(
-            "http://127.0.0.1:8080/v1/submissions",
+            "http://127.0.0.1:8080/v1/emails/send",
             data=conflict_payload,
             headers={
                 "Content-Type": "application/json",
@@ -429,7 +445,7 @@ def main():
         # Test C: Cross-Tenant Isolation
         # Tenant B tries to send using Tenant A's domain 'example.test'
         req_unauth = urllib.request.Request(
-            "http://127.0.0.1:8080/v1/submissions",
+            "http://127.0.0.1:8080/v1/emails/send",
             data=json.dumps({
                 "from": "smtp-test@example.test",
                 "to": ["recipient@example.test"],
@@ -496,6 +512,40 @@ def main():
                         ):
                             log_err("Mailpit captured a message with unexpected envelope or body content")
                             return 1
+                        detail_req = urllib.request.Request(
+                            f"http://127.0.0.1:8025/api/v1/message/{msg_id}"
+                        )
+                        with urllib.request.urlopen(detail_req, timeout=3.0) as detail_resp:
+                            detail = json.loads(detail_resp.read().decode())
+                        detail_text = detail.get("Text", "")
+                        detail_html = detail.get("HTML", "")
+                        attachments = detail.get("Attachments", [])
+                        if (
+                            test_body not in normalize_newlines(detail_text)
+                            or normalize_newlines(test_html)
+                            not in normalize_newlines(detail_html)
+                        ):
+                            log_err(
+                                "Mailpit message detail did not preserve the exact text and HTML bodies "
+                                f"(text={detail_text!r}, html={detail_html!r})"
+                            )
+                            return 1
+                        expected_attachment_sha256 = hashlib.sha256(attachment_content).hexdigest()
+                        if not any(
+                            attachment.get("FileName") == attachment_filename
+                            and attachment.get("Size") == len(attachment_content)
+                            and attachment.get("Checksums", {}).get("SHA256") == expected_attachment_sha256
+                            for attachment in attachments
+                        ):
+                            log_err(
+                                "Mailpit attachment content digest did not match the submitted bytes: "
+                                f"{attachments}"
+                            )
+                            return 1
+                        log_ok(
+                            f"  HTML:    exact body preserved; attachment {attachment_filename} "
+                            f"({len(attachment_content)} bytes, SHA-256 verified) captured"
+                        )
                         break
             if captured:
                 break

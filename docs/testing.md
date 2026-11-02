@@ -48,7 +48,9 @@ or synchronizes isolated local test fixtures, starts the API, mailbox service,
 SMTP ingress, and real Rust delivery worker, then stops the processes it
 started. It verifies API authorization/idempotency and tenant isolation,
 durable enqueue, Mailpit capture, and persisted status, recipient, and attempt
-results. It does not require external SMTP credentials. Do not point it at
+results. The API-to-Mailpit flow sends text and HTML plus an attachment and
+checks the attachment SHA-256 digest reported by Mailpit against the submitted
+bytes. It does not require external SMTP credentials. Do not point it at
 non-local or non-disposable data.
 
 ## What is not covered yet
