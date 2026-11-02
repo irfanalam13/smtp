@@ -110,6 +110,26 @@ approved secret manager; do not log it or store it in source control. SMTP
 authentication uses PostgreSQL-backed per-IP, per-tenant, and per-account
 throttling shared across ingress instances. See the [OpenAPI contract](openapi.yaml).
 
+## SMTP provider connection test
+
+`GET /v1/sending/config` reports sanitized, server-side transport readiness.
+An authorized caller can verify the configured relay with
+`POST /v1/sending/provider/test` (requires `delivery:write`):
+
+```sh
+curl -X POST http://127.0.0.1:8080/v1/sending/provider/test \
+  -H "Authorization: Bearer $SMTP_PLATFORM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+The test connects only to the SMTP host configured by the server, requires its
+configured TLS mode, authenticates when credentials are configured, and issues
+SMTP `NOOP`. It never sends a message. `connected: true` confirms only the
+SMTP connection and configured authentication, not email delivery or inbox
+placement. Failed tests return a sanitized error category; provider responses,
+hostnames, and credentials are not returned. Calls are rate-limited per tenant.
+
 Migration `000013` records whether a key is tenant- or user-bound. Apply
 migrations `000012` and `000013` in order, with API key issuance paused, before
 deploying code that reads `principal_type`. The backfill classifies rows with a

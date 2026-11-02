@@ -6,6 +6,7 @@ import type { ComposeField } from "../../utils/validators";
 import type {
   LoadErrors,
   SendingConfig,
+  SMTPProviderTestResult,
   Submission,
 } from "../../types/control-plane";
 
@@ -15,6 +16,8 @@ type SendEmailViewProps = {
   cc: string;
   bcc: string;
   sendingConfig: SendingConfig;
+  providerTesting: boolean;
+  providerTestResult: SMTPProviderTestResult | null;
   subject: string;
   body: string;
   htmlBody: string;
@@ -34,6 +37,7 @@ type SendEmailViewProps = {
   onAttachmentsChange: (files: File[]) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onRetry: () => void;
+  onProviderTest: () => void;
 };
 
 function fieldError(id: string, message?: string) {
@@ -50,6 +54,8 @@ export function SendEmailView({
   cc,
   bcc,
   sendingConfig,
+  providerTesting,
+  providerTestResult,
   subject,
   body,
   htmlBody,
@@ -69,6 +75,7 @@ export function SendEmailView({
   onAttachmentsChange,
   onSubmit,
   onRetry,
+  onProviderTest,
 }: SendEmailViewProps) {
   const [showCc, setShowCc] = useState(Boolean(cc));
   const [showBcc, setShowBcc] = useState(Boolean(bcc));
@@ -94,6 +101,26 @@ export function SendEmailView({
             {sendingConfig.error
               ? `Could not check the SMTP sending configuration: ${sendingConfig.error}`
               : "Email sending is not configured. An app admin must set up the server-side SMTP transport before you can send."}
+          </div>
+        )}
+        {sendingConfig.relay_ready && (
+          <div className="provider-test">
+            <button
+              className="button button-secondary"
+              disabled={providerTesting}
+              onClick={onProviderTest}
+              type="button"
+            >
+              {providerTesting ? "Testing SMTP connection..." : "Test SMTP connection"}
+            </button>
+            {providerTestResult && (
+              <p
+                className="subtle-copy"
+                role={providerTestResult.connected ? "status" : "alert"}
+              >
+                {providerTestResult.message}
+              </p>
+            )}
           </div>
         )}
         <form className="composer-form" onSubmit={onSubmit} noValidate>

@@ -342,6 +342,34 @@ def main():
         log_ok("Rust delivery worker is running with explicit binary: cargo run -p mail-delivery --bin mail-delivery")
 
         log_step("6. Verifying API Authentication, Authorization & Isolation")
+        provider_test = urllib.request.Request(
+            "http://127.0.0.1:8080/v1/sending/provider/test",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {secret_a}"
+            },
+            method="POST"
+        )
+        with urllib.request.urlopen(provider_test, timeout=10.0) as resp:
+            provider_result = json.loads(resp.read().decode())
+            if resp.status != 200 or not provider_result.get("connected"):
+                log_err(f"SMTP provider connection test failed: {provider_result}")
+                return 1
+            if provider_result.get("delivery_mode") != "mailpit" or provider_result.get("relay_tls_mode") != "none":
+                log_err(f"SMTP provider connection test reported unexpected transport: {provider_result}")
+                return 1
+            if relay_pass and relay_pass in json.dumps(provider_result):
+                log_err("SMTP provider connection test exposed provider credentials")
+                return 1
+            mailpit_status = urllib.request.Request("http://127.0.0.1:8025/api/v1/messages")
+            with urllib.request.urlopen(mailpit_status, timeout=3.0) as mailpit_resp:
+                probe_message_count = json.loads(mailpit_resp.read().decode()).get("total", 0)
+            if probe_message_count != initial_count:
+                log_err("SMTP provider connection test unexpectedly submitted an email")
+                return 1
+            log_ok("Authenticated provider-test API connected to Mailpit without sending a message")
+
         unique_id = str(uuid.uuid4())
         idempotency_key = f"e2e-mailpit-{int(time.time())}-{unique_id[:8]}"
         test_subject = f"Mailpit E2E Verification {time.strftime('%Y-%m-%d %H:%M:%S')} {unique_id[:6]}"

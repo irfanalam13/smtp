@@ -28,6 +28,7 @@ import {
   revokeApiKey,
   runDomainChecks as runDomainChecksRequest,
   submitMessage,
+  testSMTPProvider as testSMTPProviderRequest,
 } from "../services/control-plane-api";
 import type {
   APIKeyScope,
@@ -45,6 +46,7 @@ import type {
   SubmissionAttempt,
   SubmissionRecipient,
   SendingConfig,
+  SMTPProviderTestResult,
   Tenant,
   Usage,
   VerificationChallenge,
@@ -130,6 +132,9 @@ export function useControlPlaneDashboard() {
     delivery_mode: "",
     relay_tls_mode: "",
   });
+  const [providerTesting, setProviderTesting] = useState(false);
+  const [providerTestResult, setProviderTestResult] =
+    useState<SMTPProviderTestResult | null>(null);
   const [activitySubmissionId, setActivitySubmissionId] = useState("");
   const [submissionAttempts, setSubmissionAttempts] = useState<
     SubmissionAttempt[]
@@ -882,6 +887,29 @@ export function useControlPlaneDashboard() {
     }
   }
 
+  async function testSendingProvider() {
+    if (providerTesting) return;
+    setProviderTesting(true);
+    setProviderTestResult(null);
+    setActionError("");
+    setActionMessage("");
+    try {
+      const result = await testSMTPProviderRequest(requestContext);
+      setProviderTestResult(result);
+      if (result.connected) {
+        setActionMessage(
+          `${result.message} Checked in ${result.duration_ms} ms.`,
+        );
+      } else {
+        setActionError(result.message);
+      }
+    } catch (error) {
+      setActionError(messageOf(error));
+    } finally {
+      setProviderTesting(false);
+    }
+  }
+
   return {
     view,
     setView,
@@ -909,6 +937,9 @@ export function useControlPlaneDashboard() {
     messageDetailLoading,
     submissions,
     sendingConfig,
+    providerTesting,
+    providerTestResult,
+    testSendingProvider,
     activitySubmissionId,
     submissionAttempts,
     submissionRecipients,

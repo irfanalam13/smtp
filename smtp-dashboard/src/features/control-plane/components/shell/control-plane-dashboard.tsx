@@ -342,19 +342,6 @@ export default function ControlPlaneDashboard() {
             </>
           )}
 
-          {dashboard.view !== "home" && dashboard.view !== "credentials" && (
-            <div className="notice notice-info">
-              <span className="notice-mark" aria-hidden="true">
-                i
-              </span>
-              <p>
-                <strong>Queue processing is in test mode.</strong> Submissions
-                are saved to PostgreSQL, but the current worker simulates
-                delivery and does not send email to the internet.
-              </p>
-            </div>
-          )}
-
           {dashboard.actionError && (
             <div className="notice notice-error" role="alert">
               <span className="notice-mark" aria-hidden="true">
@@ -416,6 +403,8 @@ export default function ControlPlaneDashboard() {
               cc={dashboard.cc}
               bcc={dashboard.bcc}
               sendingConfig={dashboard.sendingConfig}
+              providerTesting={dashboard.providerTesting}
+              providerTestResult={dashboard.providerTestResult}
               subject={dashboard.subject}
               body={dashboard.body}
               htmlBody={dashboard.htmlBody}
@@ -435,6 +424,7 @@ export default function ControlPlaneDashboard() {
               onHTMLChange={dashboard.setHtmlBody}
               onAttachmentsChange={dashboard.updateAttachments}
               onSubmit={dashboard.sendMessage}
+              onProviderTest={() => void dashboard.testSendingProvider()}
             />
           )}
           {dashboard.view === "activity" && (

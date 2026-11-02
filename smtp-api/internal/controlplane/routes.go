@@ -72,6 +72,7 @@ func (h Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/domains/{id}/readiness", h.readiness)
 	mux.HandleFunc("GET /v1/usage", h.usage)
 	mux.HandleFunc("GET /v1/sending/config", h.sendingConfig)
+	mux.HandleFunc("POST /v1/sending/provider/test", h.testSMTPProvider)
 	mux.HandleFunc("POST /v1/emails/send", h.sendEmail)
 	mux.HandleFunc("GET /v1/emails", h.submissions)
 	mux.HandleFunc("GET /v1/emails/{id}", h.email)

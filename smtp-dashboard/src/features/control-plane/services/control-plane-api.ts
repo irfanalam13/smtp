@@ -17,6 +17,7 @@ import type {
   SubmissionAttempt,
   SubmissionRecipient,
   SendingConfig,
+  SMTPProviderTestResult,
   Tenant,
   Usage,
   VerificationChallenge,
@@ -97,6 +98,17 @@ export function listSubmissions(context: RequestContext, signal?: AbortSignal) {
 
 export function getSendingConfig(context: RequestContext, signal?: AbortSignal) {
   return requestJson<SendingConfig>("/v1/sending/config", context, { signal });
+}
+
+export function testSMTPProvider(
+  context: RequestContext,
+  signal?: AbortSignal,
+) {
+  return requestJson<SMTPProviderTestResult>(
+    "/v1/sending/provider/test",
+    context,
+    { method: "POST", body: "{}", signal },
+  );
 }
 
 export function listSubmissionAttempts(

@@ -156,6 +156,16 @@ export type SendingConfig = {
   error?: string;
 };
 
+export type SMTPProviderTestResult = {
+  connected: boolean;
+  delivery_mode: "mailpit" | "relay";
+  relay_tls_mode: "none" | "starttls_required" | "implicit_tls";
+  checked_at: string;
+  duration_ms: number;
+  error_category?: string;
+  message: string;
+};
+
 export type SubmissionAccepted = {
   submission: Submission;
   created: boolean;

@@ -1300,6 +1300,31 @@ paths:
                   delivery_mode: { type: string, enum: [mailpit, relay, direct_mx, ""] }
                   relay_tls_mode: { type: string, enum: [none, starttls_required, implicit_tls, ""] }
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/sending/provider/test:
+    post:
+      summary: Test the configured SMTP provider connection
+      description: Connects to the server-configured SMTP relay, enforces its configured TLS mode, authenticates when credentials are configured, and issues NOOP. It never sends an email or accepts caller-supplied transport settings. A connected result confirms SMTP connection/authentication only, not message delivery or inbox placement.
+      tags: [Control plane]
+      responses:
+        "200":
+          description: The connection test completed, whether it connected or failed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connected, delivery_mode, relay_tls_mode, checked_at, duration_ms, message]
+                properties:
+                  connected: { type: boolean }
+                  delivery_mode: { type: string, enum: [mailpit, relay] }
+                  relay_tls_mode: { type: string, enum: [none, starttls_required, implicit_tls] }
+                  checked_at: { type: string, format: date-time }
+                  duration_ms: { type: integer, minimum: 0 }
+                  error_category: { type: string, enum: [connection_failed, tls_failed, authentication_failed, timeout, smtp_protocol_error] }
+                  message: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { description: A valid SMTP relay is not configured }
   /v1/submissions:
     get:
       summary: List recent messages submitted by this tenant through the API
@@ -1659,6 +1684,16 @@ components:
         }
     Forbidden:
       description: Permission denied
+      content:
+        {
+          application/json:
+            { schema: { $ref: "#/components/schemas/ErrorResponse" } },
+        }
+    RateLimited:
+      description: Request rate limit exceeded
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
       content:
         {
           application/json:
