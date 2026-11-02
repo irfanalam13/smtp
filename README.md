@@ -25,9 +25,11 @@ are in the [local infrastructure guide](docs/development/local-infrastructure.md
 For a new checkout, run `./scripts/bootstrap-dev.sh` once. For normal
 development, run `./scripts/run-dev.sh`; it starts PostgreSQL, the API,
 dashboard, and SMTP ingress. Outbound delivery is opt-in; use
-`./scripts/run-dev.sh --worker` with an explicit development-only SMTP relay
-or a direct-delivery allowlist. Local Mailpit setup and the API submission
-workflow are documented in the [development guide](docs/development/setup.md).
+`./scripts/run-dev.sh --worker` to start the real delivery worker. With the
+default loopback Mailpit settings, the runner starts Mailpit as well. The
+`scripts/verify-mailpit.py` check exercises the HTTP-to-SMTP path against the
+local PostgreSQL database. Local setup and the API submission workflow are in
+the [development guide](docs/development/setup.md).
 Use `./scripts/deploy-preflight.sh --production-env` to validate a production
 environment and build release artifacts. These scripts prepare and run the
 repository but do not deploy it to a cloud provider.
@@ -64,14 +66,16 @@ adapter; it is not a production authentication system. Domain registration,
 pending verification state, scoped one-time API keys, revocation, audit
 events, tenant authorization, SMTP credential management, OIDC API-token
 verification, and generic OIDC browser sessions built on `smtp-auth` are
-implemented for provisioned identities. Password account lifecycle,
-provisioning, MFA/passkeys, GitHub OAuth identity lookup, distributed auth
-rate limits, and production provider operations remain incomplete. Persisted
-delivery read models remain deferred. The dashboard now uses a same-origin API
-proxy and can submit plain-text messages through a scoped HTTP endpoint into
-the durable PostgreSQL queue. Queue acceptance is not delivery. A separately
-configured real `mail-delivery` worker handles external SMTP; it remains
-disabled by default and M05 is not production-ready.
+implemented for provisioned identities. Password registration, verification,
+login, and recovery are also implemented. Provisioning, MFA/passkeys, external
+OAuth identity lookup, distributed authentication rate limits, and production
+provider operations remain incomplete. The dashboard uses a same-origin API
+proxy and submits messages through `POST /v1/emails/send`; the API creates
+bounded multipart MIME and persists the message and queue work transactionally.
+A `202 Accepted` response means queued, not delivered. The real
+`mail-delivery` worker records recipient-level remote SMTP outcomes; the local
+Mailpit end-to-end verifier exercises this path. Delivery remains opt-in, and
+M05 is not production-ready.
 
 Milestone 5 adds an opt-in inbound reception path in
 `smtp-session/src/inbound/mod.rs`. It routes active primary and alias addresses on
@@ -80,16 +84,17 @@ tenant. The SMTP executable wires PostgreSQL acceptance only when
 `SMTP_INBOUND_ENABLED=true`; the default listener remains loopback-only. It
 stores exact raw bytes and routing metadata before returning SMTP `250`. The
 mailbox API and dashboard expose metadata only. Public inbound requires
-configured ClamAV scanning and shared PostgreSQL rate limits. SPF/DKIM/DMARC
-enforcement, the outbox consumer, retention jobs, and production object storage
-remain future work.
+configured ClamAV scanning and shared PostgreSQL rate limits. Inbound
+SPF/DKIM/DMARC evaluation is implemented; scanner operations, retention jobs,
+and production object storage remain incomplete.
 
 Milestone 6 adds authenticated domain DNS diagnostics and readiness views for
 SPF, DMARC, MX, and existing ownership verification. Checks are bounded,
-cached, rate-limited, and advisory; they do not prove inbox placement. Usage
-uses a conservative development-only one-hour quota because the Go control
-plane remains in-memory. DKIM signing is not implemented and is not implied by
-these checks.
+cached, rate-limited, and advisory; they do not prove inbox placement. Outbound
+Ed25519 DKIM signing is implemented with configured key files, but
+tenant-managed key lifecycle remains incomplete. Usage uses a conservative
+development-only one-hour quota because the Go control plane remains
+in-memory.
 
 Milestone 8 connects mailbox administration and message operations to a
 PostgreSQL-backed Rust mailbox service behind the authenticated Go API. It

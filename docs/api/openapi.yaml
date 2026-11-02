@@ -1160,6 +1160,127 @@ paths:
       responses:
         "200": { description: Tenant-scoped usage and configured limit }
         "400": { $ref: "#/components/responses/InvalidRequest" }
+  /v1/emails/send:
+    post:
+      summary: Send an email through the configured SMTP delivery pipeline
+      description: >
+        Validates and generates a bounded RFC 5322/MIME message, then commits
+        the message, envelope recipients, idempotency record, and durable queue
+        entry to PostgreSQL. HTTP 202 means queued only; remote SMTP acceptance
+        is available later from the status and recipient endpoints. Bcc is
+        envelope-only and is never added to message headers. The SMTP transport
+        is selected only by server configuration.
+      tags: [Control plane]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: "^[A-Za-z0-9._:-]+$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubmissionRequest" }
+      responses:
+        "202":
+          description: Message committed to the durable queue; not delivered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmailSendAccepted" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { description: Request or generated message exceeds the configured limit }
+        "503": { description: SMTP delivery configuration or durable queue is unavailable }
+  /v1/emails:
+    get:
+      summary: List recent API-submitted email messages
+      description: Tenant-scoped queue and delivery state; queued does not mean delivered.
+      tags: [Control plane]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Recent tenant-scoped email submissions
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionListResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { description: Durable queue is unavailable }
+  /v1/emails/{id}:
+    get:
+      summary: Read the persisted status of one email
+      description: Tenant-scoped message state; remote acceptance is not inbox placement.
+      tags: [Control plane]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Persisted submission and queue state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Submission" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { description: Durable queue is unavailable }
+  /v1/emails/{id}/events:
+    get:
+      summary: Read recipient SMTP attempt events for an email
+      description: Includes recorded SMTP response codes and sanitized diagnostics when available.
+      tags: [Control plane]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Tenant-scoped recipient attempt history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { type: object }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/emails/{id}/recipients:
+    get:
+      summary: Read current recipient-level delivery state
+      description: Returns queue/delivery state, attempt count, SMTP response, and sanitized diagnostic per envelope recipient.
+      tags: [Control plane]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Tenant-scoped recipient delivery records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionRecipientsResponse" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { description: Recipient state is unavailable }
   /v1/sending/config:
     get:
       summary: Get the authenticated SMTP sending configuration status
@@ -1205,8 +1326,8 @@ paths:
           }
         "503": { description: Queue storage is temporarily unavailable }
     post:
-      summary: Submit a plain-text message to the durable queue
-      description: Sends through the server-configured authenticated SMTP relay. Queue acceptance does not guarantee inbox placement. The From address must match the configured relay sender.
+      summary: Submit a message to the durable queue (compatibility route)
+      description: Supports plain text, HTML, and bounded MIME attachments. Transport is selected from server configuration. Queue acceptance does not guarantee remote acceptance or inbox placement.
       tags: [Control plane]
       parameters:
         - name: Idempotency-Key
@@ -1716,11 +1837,11 @@ components:
     SubmissionRequest:
       type: object
       additionalProperties: false
-      required: [from, text]
       anyOf:
         - required: [to]
         - required: [cc]
         - required: [bcc]
+      required: [from]
       properties:
         from: { type: string, format: email, maxLength: 320 }
         to:
@@ -1735,10 +1856,43 @@ components:
           type: array
           maxItems: 100
           items: { type: string, format: email, maxLength: 320 }
+        reply_to: { type: string, format: email, maxLength: 320 }
         subject: { type: string, maxLength: 900 }
         text:
           type: string
-          description: Plain-text body. At most 100 unique addresses total across To, Cc, and Bcc. Bcc addresses are omitted from RFC 5322 headers.
+          description: Optional plain-text body; included as a text/plain MIME part.
+        html:
+          type: string
+          description: Optional HTML body; when text is also supplied, both are encoded as multipart/alternative.
+        attachments:
+          type: array
+          maxItems: 25
+          items: { $ref: "#/components/schemas/SubmissionAttachment" }
+      description: At most 100 unique addresses total across To, Cc, and Bcc; Bcc is envelope-only and omitted from RFC 5322 headers. Generated messages and aggregate decoded attachments are limited to 10 MiB and 7 MiB respectively.
+    SubmissionAttachment:
+      type: object
+      additionalProperties: false
+      required: [filename, content_type, content_base64]
+      properties:
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: A display filename without path separators or control characters.
+        content_type:
+          type: string
+          description: A valid non-multipart MIME media type, optionally with parameters.
+        content_base64:
+          type: string
+          contentEncoding: base64
+          description: Standard base64-encoded attachment bytes; decoded per-attachment and aggregate size is bounded.
+        content_id:
+          type: string
+          maxLength: 200
+          description: Optional Content-ID without angle brackets.
+        inline:
+          type: boolean
+          default: false
     Submission:
       type: object
       required: [id, from, to, cc, bcc, subject, status, created_at]
@@ -1802,6 +1956,37 @@ components:
         submission: { $ref: "#/components/schemas/Submission" }
         created: { type: boolean }
         message: { type: string }
+    EmailSendAccepted:
+      type: object
+      required: [id, status, message]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued] }
+        message:
+          type: string
+          example: Message accepted into the durable queue.
+    SubmissionRecipient:
+      type: object
+      required: [recipient, kind, state, attempt_count]
+      properties:
+        recipient: { type: string, format: email }
+        kind: { type: string, enum: [to, cc, bcc] }
+        state:
+          type: string
+          enum: [pending, processing, retry_scheduled, accepted_by_remote, permanently_failed, uncertain, suppressed]
+        attempt_count: { type: integer, minimum: 0 }
+        next_attempt_at: { type: string, format: date-time, nullable: true }
+        smtp_code: { type: integer, nullable: true }
+        diagnostic: { type: string, nullable: true }
+        remote_host: { type: string, nullable: true }
+        accepted_at: { type: string, format: date-time, nullable: true }
+    SubmissionRecipientsResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SubmissionRecipient" }
     ErrorResponse:
       type: object
       required: [error]

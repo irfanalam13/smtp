@@ -54,9 +54,12 @@ persisted tenant and verified-sender-domain limits. 8BITMIME preserves octets
 only in declared message bodies; headers remain ASCII.
 
 The parser/TCP/PostgreSQL test suites cover the supported profile and its
-failure/recovery cases. PIPELINING, CHUNKING/BINARYMIME, SMTPUTF8, and DSN
-remain unadvertised and are deferred until their response-ordering, storage,
-Unicode, or recipient-delivery prerequisites are implemented.
+failure/recovery cases. PIPELINING, CHUNKING/BINARYMIME, SMTPUTF8, and the
+ESMTP DSN extension remain unadvertised and are deferred until their
+response-ordering, storage, Unicode, or recipient-delivery prerequisites are
+implemented. The RFC 3464 `message/delivery-status` parser handles
+per-message and per-recipient sections; durable bounce/DSN integration remains
+incomplete.
 
 ## Backend platform milestone M03 — canonical message and MIME pipeline
 
@@ -73,9 +76,11 @@ from the bounded metadata.
 
 The Rust `mail-parser` pipeline used by SMTP and mailbox storage covers folded
 and encoded headers, nested multipart bodies, transfer decoding, RFC 2231
-filenames, inline parts, and malformed-encoding warnings. API submissions are
-generated in a constrained text/plain profile and their metadata is derived
-from the generated raw message. The parser bounds raw input to an absolute 10 MiB limit,
+filenames, inline parts, and malformed-encoding warnings. API submissions
+support plain text, HTML, Reply-To, and bounded attachments; the builder
+generates multipart/alternative and multipart/mixed MIME, keeps BCC in the
+SMTP envelope, and derives metadata from the generated raw message. The parser
+bounds raw input to an absolute 10 MiB limit,
 headers to 256 KiB and 200 fields (including nested messages), nesting depth
 to 16, parts to 1,000, attachments to 100, decoded content to 20 MiB and a
 20:1 aggregate expansion ratio, a two-second parsing deadline, and indexed
@@ -117,11 +122,16 @@ runs; failed renewal stops processing, and processor errors persist uncertain
 outcomes rather than leaving work to an implicit expiry. Renewal and expiry
 behavior are covered by PostgreSQL integration tests.
 
-Remaining acceptance work includes tenant/domain TLS policy; IP-level
-throttling and circuit breakers; delivery metrics and alerts; SMTP
-interoperability testing; plus a review of resolver caching, destination policy
-and operational rollout. MTA-STS/DANE, TLS reporting, connection reuse and
-authenticated smarthost delivery remain unimplemented. Do not describe M05 as
+The local API-to-queue-to-worker-to-Mailpit path is verified by
+`scripts/verify-mailpit.py`, including persisted `accepted_by_remote` state and
+tenant-scoped status, recipient, and attempt reads. The worker supports the
+restricted local Mailpit relay, authenticated STARTTLS/implicit-TLS relay
+configuration, and opt-in direct MX; named provider profiles and a provider
+connection-test API are not implemented. Remaining acceptance work includes
+tenant/domain TLS policy; IP-level throttling and circuit breakers; delivery
+metrics and alerts; SMTP interoperability testing; plus a review of resolver
+caching, destination policy and operational rollout. MTA-STS/DANE, TLS
+reporting, and connection reuse remain unimplemented. Do not describe M05 as
 complete or production-ready yet.
 
 ## Backend platform milestone M06 — inbound MTA and durable local acceptance

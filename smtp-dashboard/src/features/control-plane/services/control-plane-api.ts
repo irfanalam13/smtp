@@ -7,13 +7,15 @@ import type {
   Domain,
   DomainCheck,
   DomainReadiness,
+  EmailAttachmentRequest,
+  EmailSendAccepted,
   ListResponse,
   Mailbox,
   Message,
   Principal,
   Submission,
-  SubmissionAccepted,
   SubmissionAttempt,
+  SubmissionRecipient,
   SendingConfig,
   Tenant,
   Usage,
@@ -87,7 +89,7 @@ export function getUsage(context: RequestContext, signal?: AbortSignal) {
 
 export function listSubmissions(context: RequestContext, signal?: AbortSignal) {
   return requestJson<ListResponse<Submission>>(
-    listPath("/v1/submissions", 20),
+    listPath("/v1/emails", 20),
     context,
     { signal },
   );
@@ -103,7 +105,19 @@ export function listSubmissionAttempts(
   signal?: AbortSignal,
 ) {
   return requestJson<ListResponse<SubmissionAttempt>>(
-    `/v1/submissions/${encodeURIComponent(submissionId)}/attempts`,
+    `/v1/emails/${encodeURIComponent(submissionId)}/events`,
+    context,
+    { signal },
+  );
+}
+
+export function listSubmissionRecipients(
+  context: RequestContext,
+  submissionId: string,
+  signal?: AbortSignal,
+) {
+  return requestJson<ListResponse<SubmissionRecipient>>(
+    `/v1/emails/${encodeURIComponent(submissionId)}/recipients`,
     context,
     { signal },
   );
@@ -215,11 +229,14 @@ export function submitMessage(
     to: string[];
     cc: string[];
     bcc: string[];
+    reply_to?: string;
     subject: string;
     text: string;
+    html?: string;
+    attachments?: EmailAttachmentRequest[];
   },
 ) {
-  return requestJson<SubmissionAccepted>("/v1/submissions", context, {
+  return requestJson<EmailSendAccepted>("/v1/emails/send", context, {
     method: "POST",
     headers: { "Idempotency-Key": idempotencyKey },
     body: JSON.stringify(message),

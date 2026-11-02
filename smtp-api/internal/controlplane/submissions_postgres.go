@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,7 +128,10 @@ func (repository *PostgreSQLRepository) enqueueSubmission(
 	`, submission.From, principal.TenantID, senderDomain, deliveryMode, dkimKeyRef, now).Scan(&messageID); err != nil {
 		return Submission{}, false, fmt.Errorf("allocate queued submission: %w", err)
 	}
-	body := submissionMessage(submission, messageID, now)
+	body, err := submissionMessage(submission, messageID, now)
+	if err != nil {
+		return Submission{}, false, fmt.Errorf("generate canonical submission MIME: %w", err)
+	}
 	if len(body) > maxSubmissionBytes {
 		return Submission{}, false, ErrInvalid
 	}
@@ -312,6 +316,93 @@ func (repository *PostgreSQLRepository) GetSubmission(
 		return Submission{}, err
 	}
 	return item, nil
+}
+
+type SubmissionRecipient struct {
+	Recipient     string     `json:"recipient"`
+	Kind          string     `json:"kind"`
+	State         string     `json:"state"`
+	AttemptCount  int        `json:"attempt_count"`
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+	SMTPCode      *int       `json:"smtp_code,omitempty"`
+	Diagnostic    *string    `json:"diagnostic,omitempty"`
+	RemoteHost    *string    `json:"remote_host,omitempty"`
+	AcceptedAt    *time.Time `json:"accepted_at,omitempty"`
+}
+
+func (repository *PostgreSQLRepository) ListSubmissionRecipients(
+	ctx context.Context,
+	principal Principal,
+	submissionID string,
+) ([]SubmissionRecipient, error) {
+	scope := "api:" + principal.TenantID
+	if scope == "api:" || !validUUID(submissionID) {
+		return nil, ErrInvalid
+	}
+	rows, err := repository.pool.Query(ctx, `
+		SELECT recipient.recipient, recipient.recipient_kind, delivery.state,
+		       delivery.attempt_count, delivery.next_attempt_at,
+		       delivery.last_smtp_code, delivery.last_diagnostic,
+		       delivery.last_remote_host, delivery.accepted_at
+		FROM mail_idempotency AS idempotency
+		JOIN mail_recipients AS recipient ON recipient.message_id = idempotency.message_id
+		JOIN mail_recipient_deliveries AS delivery ON delivery.recipient_id = recipient.id
+		WHERE idempotency.scope = $1 AND idempotency.message_id = $2
+		ORDER BY recipient.id
+	`, scope, submissionID)
+	if err != nil {
+		return nil, fmt.Errorf("list submission recipients: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]SubmissionRecipient, 0)
+	for rows.Next() {
+		var item SubmissionRecipient
+		var nextAttemptAt, acceptedAt sql.NullTime
+		var smtpCode sql.NullInt64
+		var diagnostic, remoteHost sql.NullString
+		if err := rows.Scan(
+			&item.Recipient, &item.Kind, &item.State, &item.AttemptCount,
+			&nextAttemptAt, &smtpCode, &diagnostic, &remoteHost, &acceptedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan submission recipient: %w", err)
+		}
+		if nextAttemptAt.Valid {
+			item.NextAttemptAt = &nextAttemptAt.Time
+		}
+		if smtpCode.Valid {
+			code := int(smtpCode.Int64)
+			item.SMTPCode = &code
+		}
+		if diagnostic.Valid {
+			item.Diagnostic = &diagnostic.String
+		}
+		if remoteHost.Valid {
+			item.RemoteHost = &remoteHost.String
+		}
+		if acceptedAt.Valid {
+			item.AcceptedAt = &acceptedAt.Time
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate submission recipients: %w", err)
+	}
+	if len(items) == 0 {
+		var exists bool
+		if err := repository.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM mail_idempotency
+				WHERE scope = $1 AND message_id = $2
+			)
+		`, scope, submissionID).Scan(&exists); err != nil {
+			return nil, fmt.Errorf("check submission recipient access: %w", err)
+		}
+		if !exists {
+			return nil, ErrNotFound
+		}
+	}
+	return items, nil
 }
 
 func readSubmission(

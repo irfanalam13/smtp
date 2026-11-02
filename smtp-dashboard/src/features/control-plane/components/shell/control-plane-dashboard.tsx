@@ -418,6 +418,8 @@ export default function ControlPlaneDashboard() {
               sendingConfig={dashboard.sendingConfig}
               subject={dashboard.subject}
               body={dashboard.body}
+              htmlBody={dashboard.htmlBody}
+              attachments={dashboard.attachments}
               sending={dashboard.sending}
               loading={dashboard.loading}
               submissions={dashboard.submissions}
@@ -430,6 +432,8 @@ export default function ControlPlaneDashboard() {
               onBccChange={dashboard.setBcc}
               onSubjectChange={dashboard.setSubject}
               onBodyChange={dashboard.setBody}
+              onHTMLChange={dashboard.setHtmlBody}
+              onAttachmentsChange={dashboard.updateAttachments}
               onSubmit={dashboard.sendMessage}
             />
           )}
@@ -438,6 +442,7 @@ export default function ControlPlaneDashboard() {
               submissions={dashboard.submissions}
               selectedSubmissionId={dashboard.activitySubmissionId}
               attempts={dashboard.submissionAttempts}
+              recipients={dashboard.submissionRecipients}
               loading={dashboard.loading}
               attemptsLoading={dashboard.activityLoading}
               submissionsError={dashboard.loadErrors.submissions}

@@ -147,20 +147,39 @@ and this service slice does not imply production readiness.
 
 ## Message submission
 
-`POST /v1/submissions` accepts a plain-text message and writes its RFC 5322
-representation, recipients, queue row, and idempotency record in one
-PostgreSQL transaction. It requires `delivery:write` and an
-`Idempotency-Key`; replaying a key with the same normalized request returns
-the original queue item, while reusing it for different content returns
-`409`. Durable accounts must use a sender address on a verified tenant domain;
-otherwise the API returns `403`. `GET /v1/submissions` lists recent submissions
-for the authenticated tenant and requires `delivery:read`.
+`POST /v1/emails/send` is the current send endpoint; `POST /v1/submissions`
+remains as a compatibility route. Both require `delivery:write` and an
+`Idempotency-Key`, validate sender/envelope recipients, and commit the
+canonical RFC 5322/MIME message, envelope, idempotency record, and queue row in
+one PostgreSQL transaction. A durable principal must use a sender address on
+a verified tenant domain. Replaying a key with the same normalized request
+returns the original item; a different request with the same key returns
+`409`.
 
-The endpoint acknowledges queue acceptance only. The local worker uses a
-deterministic test processor, so `simulated_succeeded` is not remote SMTP
-delivery. TLS-secured SMTP AUTH is implemented in the separate SMTP ingress
-service; outbound worker integration, Sent-copy creation, and durable
-delivery/DSN events remain incomplete.
+The request supports `text`, `html`, `reply_to`, and up to 25 attachments.
+Attachment bytes are standard base64 in `content_base64`; each filename is a
+safe display name without path separators. When both text and HTML are present,
+the message uses `multipart/alternative`; attachments wrap the body in
+`multipart/mixed`. Bcc addresses are stored as envelope recipients and never
+written into RFC 5322 headers. Generated messages are bounded to 10 MiB and
+aggregate decoded attachments to 7 MiB.
+
+HTTP `202` means only that the durable queue transaction committed. It does
+not mean the worker has sent the message or that it reached an inbox. The
+development runner's `mail-delivery` binary uses the real Rust `SmtpProcessor`
+and persists SMTP recipient outcomes. `GET /v1/emails` lists messages,
+`GET /v1/emails/{id}` reads queue status,
+`GET /v1/emails/{id}/recipients` reads current per-recipient state, and
+`GET /v1/emails/{id}/events` reads SMTP attempt history. The legacy attempt
+route remains available. The separate `mail-queue` source contains a
+deterministic test processor but is not a declared executable target and is
+not launched by the local runner. No remote SMTP acceptance is represented as
+inbox placement.
+
+`GET /v1/sending/config` reports sanitized configuration readiness. The local
+Mailpit profile is restricted to development and loopback. Authenticated SMTP
+relay and direct-MX modes are server-configured; provider-specific Brevo/Gmail
+profiles and a provider connection-test endpoint are not yet implemented.
 
 The dashboard proxies `/api/backend/*` to the server-side `API_URL` origin
 (default `http://127.0.0.1:8080` in development) to keep browser requests

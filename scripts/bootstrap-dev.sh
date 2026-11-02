@@ -17,10 +17,17 @@ docker compose version >/dev/null 2>&1 || {
 }
 
 if [[ ! -f .env ]]; then
+  host_port="${POSTGRES_HOST_PORT:-5434}"
+  if [[ ! "$host_port" =~ ^[0-9]{1,5}$ ]] ||
+    ((10#$host_port < 1 || 10#$host_port > 65535)); then
+    printf 'POSTGRES_HOST_PORT must be an integer from 1 to 65535.\n' >&2
+    exit 1
+  fi
   cp .env.example .env
   password="$(openssl rand -hex 24)"
   sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$password/" .env
-  database_url="postgres://smtp_dev:${password}@localhost:5434/smtp_platform?sslmode=disable"
+  sed -i "s/^POSTGRES_HOST_PORT=.*/POSTGRES_HOST_PORT=$host_port/" .env
+  database_url="postgres://smtp_dev:${password}@localhost:${host_port}/smtp_platform?sslmode=disable"
   sed -i "s|^DATABASE_URL=.*|DATABASE_URL=$database_url|" .env
   printf 'Created .env with a generated local PostgreSQL password.\n'
 fi

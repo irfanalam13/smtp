@@ -34,17 +34,37 @@ make test-queue
 The tests apply or expect the repository migrations and may leave test rows.
 Never use a personal, shared, staging, or production database.
 
+## Mailpit delivery end-to-end
+
+After `./scripts/bootstrap-dev.sh`, run:
+
+```sh
+./scripts/verify-mailpit.py
+```
+
+The verifier requires the local Compose PostgreSQL service and the migrated
+`smtp_platform` database on loopback. It starts Mailpit if needed, provisions
+or synchronizes isolated local test fixtures, starts the API, mailbox service,
+SMTP ingress, and real Rust delivery worker, then stops the processes it
+started. It verifies API authorization/idempotency and tenant isolation,
+durable enqueue, Mailpit capture, and persisted status, recipient, and attempt
+results. It does not require external SMTP credentials. Do not point it at
+non-local or non-disposable data.
+
 ## What is not covered yet
 
-- Production OIDC flows.
-- Go control-plane PostgreSQL repositories.
+- Production identity-provider provisioning and provider-backed OAuth flows.
+- Complete coverage of all Go control-plane PostgreSQL repositories.
 - Multi-instance quota correctness.
-- A real outbound send endpoint.
-- DKIM signing and verification.
+- Named Brevo/Gmail provider profiles, provider connection testing, and the
+  complete fake-SMTP failure matrix.
+- Full DKIM conformance/interoperability and tenant-managed key lifecycle.
 - Full inbound PostgreSQL end-to-end coverage is opt-in via
   `TEST_DATABASE_URL`; the ignored integration fixture now exercises
   same-tenant primary/alias fan-out, cross-tenant atomic rejection, quota
   rollback, outbox creation, and shared per-domain rate enforcement.
 - Load, chaos, backup-restore, and public-network SMTP tests.
 
-These are release-blocking gaps, not reasons to weaken existing safety checks.
+These remain release-blocking gaps, not reasons to weaken existing safety
+checks. Mailpit acceptance proves the configured local SMTP server accepted a
+message; it does not prove inbox placement.

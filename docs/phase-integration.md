@@ -55,19 +55,21 @@ flowchart LR
 
 `bootstrap-dev.sh` and Make targets establish the pinned Rust/Go/dashboard
 tooling and start PostgreSQL through Compose. Configuration is validated before
-services run. The API, dashboard, SMTP ingress, and queue worker can be started
-through the documented development runner; the queue worker uses a fixed
-test-only success processor, not outbound SMTP delivery.
+services run. The normal runner starts the API, dashboard, and SMTP ingress;
+`--worker` additionally starts the real `mail-delivery` binary and, with the
+local Mailpit configuration, Mailpit. `scripts/verify-mailpit.py` starts and
+cleans up its own application services and Mailpit while requiring a healthy,
+migrated local PostgreSQL service.
 
 ### SMTP queue path
 
-The bounded Rust SMTP session can persist queue work when the database is
-configured. The queue stores idempotent work, claims, leases, retries, and
-attempts. The current queue executable processes work with a test processor
-that reports simulated success; it does not invoke the SMTP delivery
-processor. The delivery library remains disabled by default and is not wired
-into the runnable worker. Queue success therefore does not prove remote SMTP
-acceptance or mailbox placement.
+The API persists canonical message bytes, envelope data, and queue work in one
+PostgreSQL transaction. The real Rust `mail-delivery` worker uses
+`SmtpProcessor`, records recipient-level outcomes and attempt history, and
+does not treat queue acceptance as delivery. The deterministic queue processor
+is test-only and is not a runtime binary. The local Mailpit end-to-end verifier
+proved actual SMTP acceptance and the persisted/API-visible outcome; this does
+not prove inbox placement or production-provider readiness.
 
 ### Inbound persistence path
 
@@ -118,8 +120,9 @@ These are intentional handoff gaps, not undocumented failures:
 1. **Control plane → PostgreSQL:** Complete durable tenant/user membership,
    audit, quota, and remaining development-store operations; selected
    API-key, domain, submission, and mailbox paths already use PostgreSQL.
-2. **Queue → outbound delivery:** Replace the test-only queue processor with
-   the real SMTP processor and add recipient/domain-aware delivery outcomes.
+2. **Outbound delivery → broader M05 readiness:** Complete named provider
+   configuration and connection testing, tenant/domain TLS policy, throttling,
+   circuit breakers, metrics/alerts, and SMTP interoperability acceptance.
 3. **Security → production identity/secrets:** Complete OIDC user/session
    lifecycle integration (token verification exists), workload identity or
    mTLS, provider-specific secret manager/KMS setup, external SMTP-client

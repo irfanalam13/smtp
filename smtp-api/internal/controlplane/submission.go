@@ -10,8 +10,11 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net/http"
 	"net/mail"
+	"net/textproto"
 	"os"
 	"strconv"
 	"strings"
@@ -23,28 +26,52 @@ import (
 )
 
 const (
-	maxSubmissionBytes      = 10 * 1024 * 1024
-	maxSubmissionRecipients = 100
-	maxIndexedBodyTextBytes = 64 * 1024
-	maxIndexedMetadataBytes = 768 * 1024
+	maxSubmissionBytes           = 10 * 1024 * 1024
+	maxSubmissionRecipients      = 100
+	maxSubmissionAttachments     = 25
+	maxSubmissionAttachmentBytes = 7 * 1024 * 1024
+	maxIndexedBodyTextBytes      = 64 * 1024
+	maxIndexedMetadataBytes      = 768 * 1024
 )
 
+type submissionAttachmentRequest struct {
+	Filename      string `json:"filename"`
+	ContentType   string `json:"content_type"`
+	ContentBase64 string `json:"content_base64"`
+	ContentID     string `json:"content_id,omitempty"`
+	Inline        bool   `json:"inline,omitempty"`
+}
+
 type submissionRequest struct {
-	From    string   `json:"from"`
-	To      []string `json:"to"`
-	Cc      []string `json:"cc"`
-	Bcc     []string `json:"bcc"`
-	Subject string   `json:"subject"`
-	Text    string   `json:"text"`
+	From        string                        `json:"from"`
+	To          []string                      `json:"to"`
+	Cc          []string                      `json:"cc"`
+	Bcc         []string                      `json:"bcc"`
+	ReplyTo     string                        `json:"reply_to"`
+	Subject     string                        `json:"subject"`
+	Text        string                        `json:"text"`
+	HTML        string                        `json:"html"`
+	Attachments []submissionAttachmentRequest `json:"attachments"`
+}
+
+type normalizedAttachment struct {
+	Filename    string
+	ContentType string
+	Content     []byte
+	ContentID   string
+	Inline      bool
 }
 
 type normalizedSubmission struct {
-	From    string
-	To      []string
-	Cc      []string
-	Bcc     []string
-	Subject string
-	Text    string
+	From        string
+	To          []string
+	Cc          []string
+	Bcc         []string
+	ReplyTo     string
+	Subject     string
+	Text        string
+	HTML        string
+	Attachments []normalizedAttachment
 }
 
 type Submission struct {
@@ -104,13 +131,54 @@ func normalizeSubmission(input submissionRequest) (normalizedSubmission, error) 
 	if len(subject) > 900 || strings.IndexFunc(subject, unicode.IsControl) >= 0 {
 		return normalizedSubmission{}, ErrInvalid
 	}
-	if !utf8.ValidString(input.Text) || strings.ContainsRune(input.Text, '\x00') {
+	if (!utf8.ValidString(input.Text) || strings.ContainsRune(input.Text, '\x00')) ||
+		(!utf8.ValidString(input.HTML) || strings.ContainsRune(input.HTML, '\x00')) {
 		return normalizedSubmission{}, ErrInvalid
+	}
+	replyTo := strings.TrimSpace(input.ReplyTo)
+	if replyTo != "" && !validSubmissionAddress(replyTo) {
+		return normalizedSubmission{}, ErrInvalid
+	}
+	if len(input.Attachments) > maxSubmissionAttachments {
+		return normalizedSubmission{}, ErrInvalid
+	}
+	attachments := make([]normalizedAttachment, 0, len(input.Attachments))
+	totalAttachmentBytes := 0
+	for _, attachment := range input.Attachments {
+		filename := strings.TrimSpace(attachment.Filename)
+		contentType := strings.TrimSpace(attachment.ContentType)
+		contentID := strings.TrimSpace(attachment.ContentID)
+		if !validAttachmentFilename(filename) || len(filename) > 255 ||
+			strings.IndexFunc(filename, unicode.IsControl) >= 0 ||
+			!validContentID(contentID, attachment.Inline) {
+			return normalizedSubmission{}, ErrInvalid
+		}
+		mediaType, parameters, err := mime.ParseMediaType(contentType)
+		if err != nil || mediaType == "" || strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
+			return normalizedSubmission{}, ErrInvalid
+		}
+		contentType = mime.FormatMediaType(mediaType, parameters)
+		decoded, err := base64.StdEncoding.Strict().DecodeString(attachment.ContentBase64)
+		if err != nil || len(decoded) > maxSubmissionAttachmentBytes ||
+			totalAttachmentBytes > maxSubmissionAttachmentBytes-len(decoded) {
+			return normalizedSubmission{}, ErrInvalid
+		}
+		totalAttachmentBytes += len(decoded)
+		attachments = append(attachments, normalizedAttachment{
+			Filename: filename, ContentType: contentType, Content: decoded,
+			ContentID: contentID, Inline: attachment.Inline,
+		})
 	}
 	text := strings.ReplaceAll(input.Text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	text = strings.ReplaceAll(text, "\n", "\r\n")
-	return normalizedSubmission{From: from, To: to, Cc: cc, Bcc: bcc, Subject: subject, Text: text}, nil
+	html := strings.ReplaceAll(input.HTML, "\r\n", "\n")
+	html = strings.ReplaceAll(html, "\r", "\n")
+	html = strings.ReplaceAll(html, "\n", "\r\n")
+	return normalizedSubmission{
+		From: from, To: to, Cc: cc, Bcc: bcc, ReplyTo: replyTo,
+		Subject: subject, Text: text, HTML: html, Attachments: attachments,
+	}, nil
 }
 
 func validSubmissionAddress(value string) bool {
@@ -149,8 +217,38 @@ func submissionFingerprint(submission normalizedSubmission) ([]byte, error) {
 	return fingerprint[:], nil
 }
 
-func submissionMessage(submission normalizedSubmission, messageID string, now time.Time) []byte {
-	subject := mime.QEncoding.Encode("UTF-8", submission.Subject)
+func validAttachmentFilename(value string) bool {
+	return value != "" && value != "." && value != ".." &&
+		!strings.ContainsAny(value, `/\`) && utf8.ValidString(value)
+}
+
+func validContentID(value string, inline bool) bool {
+	if value == "" {
+		return !inline
+	}
+	if len(value) > 200 || strings.ContainsAny(value, "<>\r\n\t ") {
+		return false
+	}
+	for _, character := range value {
+		if character < '!' || character > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+type messageBody struct {
+	contentType      string
+	transferEncoding string
+	content          []byte
+}
+
+func submissionMessage(submission normalizedSubmission, messageID string, now time.Time) ([]byte, error) {
+	subject := encodeSubmissionSubject(submission.Subject)
+	body, err := buildSubmissionBody(submission)
+	if err != nil {
+		return nil, fmt.Errorf("build canonical message body: %w", err)
+	}
 	var message bytes.Buffer
 	writeFoldedHeader(&message, "From", submission.From)
 	if len(submission.To) > 0 {
@@ -159,21 +257,169 @@ func submissionMessage(submission normalizedSubmission, messageID string, now ti
 	if len(submission.Cc) > 0 {
 		writeFoldedHeader(&message, "Cc", strings.Join(submission.Cc, ", "))
 	}
+	if submission.ReplyTo != "" {
+		writeFoldedHeader(&message, "Reply-To", submission.ReplyTo)
+	}
 	writeFoldedHeader(&message, "Date", now.UTC().Format(time.RFC1123Z))
 	writeFoldedHeader(&message, "Message-ID", "<"+messageID+"@smtp-platform.local>")
 	writeFoldedHeader(&message, "Subject", subject)
 	message.WriteString("MIME-Version: 1.0\r\n")
-	message.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	message.WriteString("Content-Transfer-Encoding: base64\r\n")
+	if len(submission.Attachments) == 0 {
+		writeFoldedHeader(&message, "Content-Type", body.contentType)
+		if body.transferEncoding != "" {
+			writeFoldedHeader(&message, "Content-Transfer-Encoding", body.transferEncoding)
+		}
+		message.WriteString("\r\n")
+		message.Write(body.content)
+		return message.Bytes(), nil
+	}
+
+	var mixed bytes.Buffer
+	writer := multipart.NewWriter(&mixed)
+	writeFoldedHeader(&message, "Content-Type", `multipart/mixed; boundary="`+writer.Boundary()+`"`)
 	message.WriteString("\r\n")
-	encoded := base64.StdEncoding.EncodeToString([]byte(submission.Text))
+	bodyHeader := make(textproto.MIMEHeader)
+	bodyHeader.Set("Content-Type", body.contentType)
+	if body.transferEncoding != "" {
+		bodyHeader.Set("Content-Transfer-Encoding", body.transferEncoding)
+	}
+	part, err := writer.CreatePart(bodyHeader)
+	if err != nil {
+		return nil, fmt.Errorf("create message body part: %w", err)
+	}
+	if _, err := part.Write(body.content); err != nil {
+		return nil, fmt.Errorf("write message body part: %w", err)
+	}
+	for _, attachment := range submission.Attachments {
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Type", attachment.ContentType)
+		header.Set("Content-Transfer-Encoding", "base64")
+		disposition := "attachment"
+		if attachment.Inline {
+			disposition = "inline"
+		}
+		header.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{
+			"filename": attachment.Filename,
+		}))
+		if attachment.ContentID != "" {
+			header.Set("Content-ID", "<"+attachment.ContentID+">")
+		}
+		part, err := writer.CreatePart(header)
+		if err != nil {
+			return nil, fmt.Errorf("create attachment MIME part: %w", err)
+		}
+		if err := writeBase64Lines(part, attachment.Content); err != nil {
+			return nil, fmt.Errorf("write attachment MIME part: %w", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("finish multipart message: %w", err)
+	}
+	message.Write(mixed.Bytes())
+	return message.Bytes(), nil
+}
+
+func encodeSubmissionSubject(subject string) string {
+	if !strings.ContainsFunc(subject, func(character rune) bool { return character > 127 }) {
+		return subject
+	}
+	const maxChunkBytes = 24
+	words := make([]string, 0, len(subject)/maxChunkBytes+1)
+	var chunk strings.Builder
+	chunkBytes := 0
+	flush := func() {
+		if chunk.Len() == 0 {
+			return
+		}
+		words = append(words, mime.BEncoding.Encode("UTF-8", chunk.String()))
+		chunk.Reset()
+		chunkBytes = 0
+	}
+	for _, character := range subject {
+		size := len(string(character))
+		if chunkBytes+size > maxChunkBytes {
+			flush()
+		}
+		chunk.WriteRune(character)
+		chunkBytes += size
+	}
+	flush()
+	return strings.Join(words, " ")
+}
+
+func buildSubmissionBody(submission normalizedSubmission) (messageBody, error) {
+	textType := "text/plain; charset=utf-8"
+	htmlType := "text/html; charset=utf-8"
+	switch {
+	case submission.Text != "" && submission.HTML != "":
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		textPart, err := writer.CreatePart(textproto.MIMEHeader{
+			"Content-Type":              {textType},
+			"Content-Transfer-Encoding": {"base64"},
+		})
+		if err != nil {
+			return messageBody{}, err
+		}
+		if err := writeBase64Lines(textPart, []byte(submission.Text)); err != nil {
+			return messageBody{}, err
+		}
+		htmlPart, err := writer.CreatePart(textproto.MIMEHeader{
+			"Content-Type":              {htmlType},
+			"Content-Transfer-Encoding": {"base64"},
+		})
+		if err != nil {
+			return messageBody{}, err
+		}
+		if err := writeBase64Lines(htmlPart, []byte(submission.HTML)); err != nil {
+			return messageBody{}, err
+		}
+		if err := writer.Close(); err != nil {
+			return messageBody{}, err
+		}
+		return messageBody{
+			contentType: `multipart/alternative; boundary="` + writer.Boundary() + `"`,
+			content:     body.Bytes(),
+		}, nil
+	case submission.HTML != "":
+		content, err := encodedMIMEBody([]byte(submission.HTML))
+		if err != nil {
+			return messageBody{}, err
+		}
+		return messageBody{
+			contentType: htmlType, transferEncoding: "base64",
+			content: content,
+		}, nil
+	default:
+		content, err := encodedMIMEBody([]byte(submission.Text))
+		if err != nil {
+			return messageBody{}, err
+		}
+		return messageBody{
+			contentType: textType, transferEncoding: "base64",
+			content: content,
+		}, nil
+	}
+}
+
+func encodedMIMEBody(content []byte) ([]byte, error) {
+	var encoded bytes.Buffer
+	if err := writeBase64Lines(&encoded, content); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
+}
+
+func writeBase64Lines(writer io.Writer, content []byte) error {
+	encoded := base64.StdEncoding.EncodeToString(content)
 	for len(encoded) > 0 {
 		lineLength := min(76, len(encoded))
-		message.WriteString(encoded[:lineLength])
-		message.WriteString("\r\n")
+		if _, err := io.WriteString(writer, encoded[:lineLength]+"\r\n"); err != nil {
+			return err
+		}
 		encoded = encoded[lineLength:]
 	}
-	return message.Bytes()
+	return nil
 }
 
 func writeFoldedHeader(message *bytes.Buffer, name, value string) {
@@ -219,28 +465,17 @@ func indexedSubmissionMetadata(message []byte) (map[string]any, error) {
 	if messageID == "" {
 		return nil, fmt.Errorf("parse generated submission message ID: missing Message-ID")
 	}
-	mediaType, parameters, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
-	if err != nil || mediaType != "text/plain" || !strings.EqualFold(parameters["charset"], "utf-8") {
-		return nil, fmt.Errorf("parse generated submission content type: unsupported Content-Type")
-	}
-	if !strings.EqualFold(parsed.Header.Get("Content-Transfer-Encoding"), "base64") {
-		return nil, fmt.Errorf("parse generated submission body: unsupported transfer encoding")
-	}
-	text, err := io.ReadAll(io.LimitReader(
-		base64.NewDecoder(base64.StdEncoding, parsed.Body),
-		maxIndexedBodyTextBytes+1,
-	))
-	if err != nil {
-		return nil, fmt.Errorf("decode generated submission body: %w", err)
-	}
-	if len(text) > maxIndexedBodyTextBytes {
-		text = text[:maxIndexedBodyTextBytes]
-		for !utf8.Valid(text) {
-			text = text[:len(text)-1]
-		}
-	}
-	if !utf8.Valid(text) {
-		return nil, fmt.Errorf("decode generated submission body: invalid UTF-8")
+	indexedBody := indexedMIMEBody{}
+	if err := collectIndexedMIME(
+		parsed.Header.Get("Content-Type"),
+		parsed.Header.Get("Content-Transfer-Encoding"),
+		"",
+		"",
+		parsed.Body,
+		0,
+		&indexedBody,
+	); err != nil {
+		return nil, fmt.Errorf("parse generated submission body: %w", err)
 	}
 	recipients := make([]string, 0, len(to))
 	for _, recipient := range to {
@@ -258,11 +493,170 @@ func indexedSubmissionMetadata(message []byte) (map[string]any, error) {
 		"from":           []string{from[0].Address},
 		"to":             recipients,
 		"cc":             ccRecipients,
-		"body_text":      []string{string(text)},
-		"body_html":      []string{},
-		"attachments":    []any{},
+		"reply_to":       parsed.Header.Get("Reply-To"),
+		"body_text":      indexedBody.text,
+		"body_html":      indexedBody.html,
+		"attachments":    indexedBody.attachments,
 		"parse_warnings": 0,
 	}, nil
+}
+
+type indexedMIMEBody struct {
+	text        []string
+	html        []string
+	attachments []map[string]any
+	textBytes   int
+}
+
+func collectIndexedMIME(
+	contentType string,
+	transferEncoding string,
+	disposition string,
+	contentID string,
+	body io.Reader,
+	depth int,
+	index *indexedMIMEBody,
+) error {
+	if depth > 16 {
+		return errors.New("MIME nesting exceeds the supported limit")
+	}
+	mediaType, parameters, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return fmt.Errorf("invalid MIME content type: %w", err)
+	}
+	mediaType = strings.ToLower(mediaType)
+	if strings.HasPrefix(mediaType, "multipart/") {
+		boundary := parameters["boundary"]
+		if boundary == "" {
+			return errors.New("multipart content has no boundary")
+		}
+		reader := multipart.NewReader(body, boundary)
+		for {
+			part, err := reader.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("read multipart entity: %w", err)
+			}
+			partType := part.Header.Get("Content-Type")
+			if partType == "" {
+				partType = "text/plain"
+			}
+			partDisposition, partParameters, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+			if err != nil && part.Header.Get("Content-Disposition") != "" {
+				return fmt.Errorf("parse MIME disposition: %w", err)
+			}
+			filename := partParameters["filename"]
+			partContentID := strings.Trim(part.Header.Get("Content-ID"), "<>")
+			isAttachment := strings.EqualFold(partDisposition, "attachment") ||
+				filename != "" || partContentID != ""
+			if isAttachment {
+				decodedSize, err := decodedMIMEBodySize(
+					part.Header.Get("Content-Transfer-Encoding"), part,
+				)
+				if err != nil {
+					return err
+				}
+				if len(index.attachments) >= maxSubmissionAttachments {
+					return errors.New("too many MIME attachments")
+				}
+				inline := strings.EqualFold(partDisposition, "inline")
+				index.attachments = append(index.attachments, map[string]any{
+					"filename":     optionalString(filename),
+					"content_type": partType,
+					"content_id":   optionalString(partContentID),
+					"inline":       inline,
+					"decoded_size": decodedSize,
+				})
+				continue
+			}
+			if err := collectIndexedMIME(
+				partType, part.Header.Get("Content-Transfer-Encoding"),
+				partDisposition, partContentID, part, depth+1, index,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if strings.EqualFold(disposition, "attachment") || contentID != "" {
+		decodedSize, err := decodedMIMEBodySize(transferEncoding, body)
+		if err != nil {
+			return err
+		}
+		index.attachments = append(index.attachments, map[string]any{
+			"filename": nil, "content_type": mediaType, "content_id": optionalString(contentID),
+			"inline": strings.EqualFold(disposition, "inline"), "decoded_size": decodedSize,
+		})
+		return nil
+	}
+	if mediaType != "text/plain" && mediaType != "text/html" {
+		return nil
+	}
+	decoder, err := decodedMIMEReader(transferEncoding, body)
+	if err != nil {
+		return err
+	}
+	remaining := maxIndexedBodyTextBytes - index.textBytes
+	if remaining <= 0 {
+		return nil
+	}
+	content, err := io.ReadAll(io.LimitReader(decoder, int64(remaining+1)))
+	if err != nil {
+		return fmt.Errorf("decode text MIME part: %w", err)
+	}
+	if len(content) > remaining {
+		content = content[:remaining]
+		for !utf8.Valid(content) {
+			content = content[:len(content)-1]
+		}
+	}
+	if !utf8.Valid(content) {
+		return errors.New("text MIME part is not valid UTF-8")
+	}
+	index.textBytes += len(content)
+	if mediaType == "text/html" {
+		index.html = append(index.html, string(content))
+	} else {
+		index.text = append(index.text, string(content))
+	}
+	return nil
+}
+
+func decodedMIMEReader(transferEncoding string, body io.Reader) (io.Reader, error) {
+	switch strings.ToLower(strings.TrimSpace(transferEncoding)) {
+	case "base64":
+		return base64.NewDecoder(base64.StdEncoding, body), nil
+	case "quoted-printable":
+		return quotedprintable.NewReader(body), nil
+	case "", "7bit", "8bit", "binary":
+		return body, nil
+	default:
+		return nil, fmt.Errorf("unsupported MIME transfer encoding %q", transferEncoding)
+	}
+}
+
+func decodedMIMEBodySize(transferEncoding string, body io.Reader) (int, error) {
+	reader, err := decodedMIMEReader(transferEncoding, body)
+	if err != nil {
+		return 0, err
+	}
+	content, err := io.ReadAll(io.LimitReader(reader, maxSubmissionAttachmentBytes+1))
+	if err != nil {
+		return 0, fmt.Errorf("decode MIME attachment: %w", err)
+	}
+	if len(content) > maxSubmissionAttachmentBytes {
+		return 0, errors.New("MIME attachment exceeds the supported size")
+	}
+	return len(content), nil
+}
+
+func optionalString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func parseOptionalAddressList(value string) ([]*mail.Address, error) {
@@ -380,6 +774,14 @@ func isASCIIAlphaNumeric(value byte) bool {
 var errIdempotencyConflict = errors.New("idempotency key already used with a different submission")
 
 func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
+	h.submitWithResponse(w, r, false)
+}
+
+func (h Handler) sendEmail(w http.ResponseWriter, r *http.Request) {
+	h.submitWithResponse(w, r, true)
+}
+
+func (h Handler) submitWithResponse(w http.ResponseWriter, r *http.Request, cleanResponse bool) {
 	principal, ok := h.principal(w, r, "delivery:write")
 	if !ok {
 		return
@@ -442,6 +844,14 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 		"created", created,
 		"recipient_count", len(item.To)+len(item.Cc)+len(item.Bcc),
 	)
+	if cleanResponse {
+		JSON(w, http.StatusAccepted, map[string]any{
+			"id":      item.ID,
+			"status":  item.Status,
+			"message": "Message accepted into the durable queue.",
+		})
+		return
+	}
 	JSON(w, http.StatusAccepted, map[string]any{
 		"submission": item,
 		"created":    created,

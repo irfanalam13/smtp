@@ -1,12 +1,17 @@
 import { EmptyState, InlineError } from "../shared/feedback-states";
 import { PanelHeading } from "../shared/panel-heading";
 import { formatTime, statusLabel } from "../../utils/formatters";
-import type { Submission, SubmissionAttempt } from "../../types/control-plane";
+import type {
+  Submission,
+  SubmissionAttempt,
+  SubmissionRecipient,
+} from "../../types/control-plane";
 
 type ActivityViewProps = {
   submissions: Submission[];
   selectedSubmissionId: string;
   attempts: SubmissionAttempt[];
+  recipients: SubmissionRecipient[];
   loading: boolean;
   attemptsLoading: boolean;
   submissionsError?: string;
@@ -20,6 +25,7 @@ export function ActivityView({
   submissions,
   selectedSubmissionId,
   attempts,
+  recipients,
   loading,
   attemptsLoading,
   submissionsError,
@@ -87,6 +93,44 @@ export function ActivityView({
             Submitted {formatTime(selectedSubmission.created_at)} · ID{" "}
             <code>{selectedSubmission.id}</code>
           </p>
+          <h3>Current recipient delivery state</h3>
+          {recipients.length === 0 ? (
+            <EmptyState message="No recipient delivery records are available." />
+          ) : (
+            <ul className="attempt-list">
+              {recipients.map((recipient) => (
+                <li
+                  className="attempt-item"
+                  key={`${recipient.kind}:${recipient.recipient}`}
+                >
+                  <div className="attempt-heading">
+                    <strong>
+                      {recipient.kind.toUpperCase()} · {recipient.recipient}
+                    </strong>
+                    <span className={`status-badge ${recipient.state}`}>
+                      <span className="badge-dot" />
+                      {statusLabel(recipient.state)}
+                    </span>
+                  </div>
+                  <p>
+                    Attempts: {recipient.attempt_count}
+                    {recipient.smtp_code
+                      ? ` · SMTP response: ${recipient.smtp_code}`
+                      : ""}
+                    {recipient.remote_host
+                      ? ` · Server: ${recipient.remote_host}`
+                      : ""}
+                  </p>
+                  {recipient.next_attempt_at && (
+                    <p>Next attempt {formatTime(recipient.next_attempt_at)}</p>
+                  )}
+                  {recipient.diagnostic && (
+                    <p className="attempt-diagnostic">{recipient.diagnostic}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           {attemptsLoading ? (
             <EmptyState loading message="Loading delivery attempts..." />
           ) : attemptsError ? (

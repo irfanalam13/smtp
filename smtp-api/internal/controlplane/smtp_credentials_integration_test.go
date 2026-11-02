@@ -94,7 +94,11 @@ func TestSMTPCredentialLifecycleIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create read-only SMTP credential API key: %v", err)
 	}
-	handler := (Handler{Store: NewStore(), Postgres: repository}).Routes()
+	handler := (Handler{
+		Store:            NewStore(),
+		Postgres:         repository,
+		RateLimitHMACKey: []byte(strings.Repeat("test-key-", 4)),
+	}).Routes()
 
 	createRequest := httptest.NewRequest(
 		http.MethodPost,

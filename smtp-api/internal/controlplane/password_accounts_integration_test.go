@@ -50,6 +50,7 @@ func TestPasswordAccountLifecycleIntegration(t *testing.T) {
 		"password-account-%s@example.test",
 		strings.ReplaceAll(verificationToken[:16], "-", ""),
 	)
+	email = strings.ToUpper(email)
 	initialPassword, err := smtpAuth.HashPassword("initial integration password")
 	if err != nil {
 		t.Fatal(err)

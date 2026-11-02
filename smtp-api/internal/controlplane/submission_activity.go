@@ -130,3 +130,63 @@ func (h Handler) submissionAttempts(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, map[string]any{"items": items})
 	}
 }
+
+func (h Handler) email(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.principal(w, r, "delivery:read")
+	if !ok {
+		return
+	}
+	submissionID := r.PathValue("id")
+	if !validUUID(submissionID) {
+		Error(w, http.StatusBadRequest, "invalid_request", "email ID must be a UUID")
+		return
+	}
+	if h.Postgres == nil {
+		Error(w, http.StatusServiceUnavailable, "submission_unavailable", "durable message queue is unavailable")
+		return
+	}
+	item, err := h.Postgres.GetSubmission(r.Context(), principal, submissionID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		Error(w, http.StatusNotFound, "not_found", "email was not found")
+	case errors.Is(err, ErrInvalid):
+		Error(w, http.StatusBadRequest, "invalid_request", "email ID is invalid")
+	case err != nil:
+		logSubmissionError(w, "email status lookup failed", err)
+		Error(w, http.StatusServiceUnavailable, "submission_unavailable", "email status is temporarily unavailable")
+	default:
+		JSON(w, http.StatusOK, item)
+	}
+}
+
+func (h Handler) emailEvents(w http.ResponseWriter, r *http.Request) {
+	h.submissionAttempts(w, r)
+}
+
+func (h Handler) emailRecipients(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.principal(w, r, "delivery:read")
+	if !ok {
+		return
+	}
+	submissionID := r.PathValue("id")
+	if !validUUID(submissionID) {
+		Error(w, http.StatusBadRequest, "invalid_request", "email ID must be a UUID")
+		return
+	}
+	if h.Postgres == nil {
+		Error(w, http.StatusServiceUnavailable, "activity_unavailable", "email recipient state is unavailable")
+		return
+	}
+	items, err := h.Postgres.ListSubmissionRecipients(r.Context(), principal, submissionID)
+	switch {
+	case errors.Is(err, ErrInvalid):
+		Error(w, http.StatusBadRequest, "invalid_request", "email ID is invalid")
+	case errors.Is(err, ErrNotFound):
+		Error(w, http.StatusNotFound, "not_found", "email was not found")
+	case err != nil:
+		logSubmissionError(w, "email recipients lookup failed", err)
+		Error(w, http.StatusServiceUnavailable, "activity_unavailable", "email recipient state is temporarily unavailable")
+	default:
+		JSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}

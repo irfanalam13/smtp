@@ -48,19 +48,16 @@ dashboard, and SMTP ingress without rerunning migrations or installing
 dependencies. It stops application processes on
 `Ctrl-C` and leaves PostgreSQL running. Use `make dev-down` to stop it.
 
-Outbound delivery does not start by default. For local testing, use the
-installed Mailpit instance as the SMTP capture server. Mailpit's SMTP listener
-is `127.0.0.1:1025` and its inbox is `http://127.0.0.1:8025`; it requires no
-authentication, TLS, real domain, or public IP. If Mailpit is not already
-running, bind both listeners to loopback:
+Outbound delivery does not start by default. For local testing, the development
+runner starts Mailpit when `--worker` is used with the default local Mailpit
+configuration. Mailpit's SMTP listener is `127.0.0.1:1025` and its inbox is
+`http://127.0.0.1:8025`; it requires no authentication, TLS, real domain, or
+public IP.
 
-```sh
-mailpit --listen 127.0.0.1:8025 --smtp 127.0.0.1:1025
-```
-
-The `.env.example` relay host, port, and sender are local Mailpit defaults.
-Keep `SMTP_DELIVERY_ENABLED=false` for normal development; set it to `true`
-and set `CONTROL_PLANE_DEV_MODE=true` in the local `.env` only while testing.
+The `.env.example` relay host, port, sender, and enabled delivery setting are
+local Mailpit defaults. Delivery remains opt-in at process startup; the
+worker is started only when `--worker` is supplied. Keep
+`CONTROL_PLANE_DEV_MODE=true` in the local `.env` only for local testing.
 The unauthenticated plaintext option is accepted only for
 `APP_ENVIRONMENT=development` with host `127.0.0.1` and port `1025`. The
 development identity adapter remains disabled in production. Start the API
@@ -70,24 +67,33 @@ and real delivery worker with:
 ./scripts/run-dev.sh --worker
 ```
 
-Submit through the existing authenticated submission API (this header uses
-the explicitly enabled local development identity):
+Submit through the email API (this header uses the explicitly enabled local
+development identity):
 
 ```sh
 curl --fail-with-body --silent --show-error \
-  -X POST http://127.0.0.1:8080/v1/submissions \
+  -X POST http://127.0.0.1:8080/v1/emails/send \
   -H 'Content-Type: application/json' \
   -H 'X-Dev-Subject: mailpit-local-test' \
   -H 'Idempotency-Key: mailpit-local-20261031-01' \
-  --data '{"from":"smtp-test@example.test","to":["recipient@example.test"],"subject":"Mailpit local delivery check","text":"Captured by local Mailpit."}'
+  --data '{"from":"smtp-test@example.test","to":["recipient@example.test"],"subject":"Mailpit local delivery check","text":"Captured by local Mailpit.","html":"<p>Captured by local Mailpit.</p>","attachments":[]}'
 ```
 
-The API response means only that the job entered PostgreSQL's durable queue.
-Use a new `Idempotency-Key` value for each separate test message.
-The delivery worker records `accepted_by_remote` only after Mailpit returns a
-successful final SMTP response. Check `GET /v1/submissions` with the same
-`X-Dev-Subject` header for the final queue status, and view the captured
-sender, recipient, subject, and body in the Mailpit inbox. Do not configure
+The `202` response means only that the message entered PostgreSQL's durable
+queue. Use a new `Idempotency-Key` value for each separate message. The real
+Rust delivery worker records recipient-level `accepted_by_remote` only after
+Mailpit returns a successful final SMTP response; this does not assert inbox
+placement. Read the persisted status using the returned `id`:
+
+```sh
+curl --fail-with-body --silent --show-error \
+  http://127.0.0.1:8080/v1/emails/<id> \
+  -H 'X-Dev-Subject: mailpit-local-test'
+```
+
+Use `/v1/emails/<id>/recipients` for recipient states and
+`/v1/emails/<id>/events` for SMTP attempt history. View the captured sender,
+recipient, subject, body, and attachment in the Mailpit UI. Do not configure
 the Mailpit endpoint in production.
 
 Open the dashboard at `http://127.0.0.1:3000`; the API is at
@@ -113,6 +119,12 @@ PostgreSQL mailbox reads. Never copy this setting into a deployment environment.
 For durable mailbox access, paste a user-bound API key in the dashboard. Its
 send form requires `delivery:write`; create or bootstrap keys only for an
 active tenant member and grant the narrowest needed scopes.
+
+To run the complete local delivery acceptance test after bootstrap, execute
+`./scripts/verify-mailpit.py`. It starts Mailpit if needed and verifies
+authorization, durable enqueue, actual SMTP capture, and persisted delivery
+status against the local PostgreSQL database. See the [testing guide](../testing.md)
+for its database safety requirements.
 
 Dashboard domain registration and TXT verification use PostgreSQL for durable
 accounts; the local development principal uses process-local state. Usage
@@ -176,10 +188,10 @@ per one-hour window and a 10 MiB maximum message size; it is single-process
 until the control-plane store is moved to PostgreSQL.
 
 The control-plane API requires `DATABASE_URL` and a successful PostgreSQL
-connection at startup. Existing domain and usage operations still use
-development in-memory state. Mailbox list/message reads use the durable
-PostgreSQL repository and require a user-bound API key. After applying
-migrations, provision an initial key for an existing tenant member using the
+connection at startup. Existing development-only domain and usage operations
+retain their documented development behavior. Mailbox list/message reads use
+the durable PostgreSQL repository and require a user-bound API key. After
+applying migrations, provision an initial key for an existing tenant member using the
 [API bootstrap instructions](../api/README.md).
 
 Other development-only API routes can still be exercised with the

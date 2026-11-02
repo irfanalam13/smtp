@@ -10,13 +10,13 @@ mail-queue = { path = "../smtp-queue" }
 uuid = { version = "1.18.1", features = ["v4"] }
 async-trait = "0.1.89"
 sha2 = "0.10.9"
-hmac = "0.13.0"
+hmac.workspace = true
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono"] }
 chrono = { version = "0.4.42", features = ["clock"] }
 thiserror = "2.0.17"
 rustls = { version = "0.23.35", default-features = false, features = ["ring", "std"] }
 tokio-rustls = "0.26.4"
-argon2 = "0.6.0"
+argon2 = "0.5.3"
 base64 = "0.22.1"
 serde_json.workspace = true
 serde.workspace = true

@@ -97,24 +97,16 @@ pub fn parse_delivery_status(
         return Err(DsnError::InvalidMessageSize);
     }
     let text = std::str::from_utf8(raw).map_err(|_| DsnError::InvalidField)?;
-    let mut reports = Vec::new();
+    let mut sections = Vec::new();
     let mut fields = Vec::new();
     let mut current_name = String::new();
     let mut current_value = String::new();
-    let mut in_status_part = false;
     for line in text.lines() {
         if line.is_empty() {
-            if in_status_part {
-                push_dsn_field(&mut fields, &mut current_name, &mut current_value);
-                if !fields.is_empty() {
-                    reports.push(build_dsn_report(original_message_id, &fields)?);
-                    fields.clear();
-                }
+            push_dsn_field(&mut fields, &mut current_name, &mut current_value);
+            if !fields.is_empty() {
+                sections.push(std::mem::take(&mut fields));
             }
-            in_status_part = true;
-            continue;
-        }
-        if !in_status_part {
             continue;
         }
         if line.chars().next().is_some_and(char::is_whitespace) {
@@ -132,8 +124,25 @@ pub fn parse_delivery_status(
         current_value = value.trim().to_owned();
     }
     push_dsn_field(&mut fields, &mut current_name, &mut current_value);
-    if in_status_part && !fields.is_empty() {
-        reports.push(build_dsn_report(original_message_id, &fields)?);
+    if !fields.is_empty() {
+        sections.push(fields);
+    }
+
+    let mut message_fields = Vec::new();
+    let mut reports = Vec::new();
+    for section in sections {
+        if section
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("Final-Recipient"))
+        {
+            let mut combined = message_fields.clone();
+            combined.extend(section);
+            reports.push(build_dsn_report(original_message_id, &combined)?);
+        } else if reports.is_empty() {
+            message_fields.extend(section);
+        } else {
+            return Err(DsnError::MissingDeliveryStatusField);
+        }
     }
     if reports.is_empty() {
         return Err(DsnError::MissingDeliveryStatusField);
@@ -406,6 +415,7 @@ mod tests {
               Content-Type: message/delivery-status\r\n\
               \r\n\
               Reporting-MTA: dns; mx.example.test\r\n\
+              \r\n\
               Final-Recipient: rfc822; user@example.test\r\n\
               Action: failed\r\n\
               Status: 5.1.1\r\n\
@@ -414,5 +424,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reports[0].recipient, "user@example.test");
+    }
+
+    #[test]
+    fn combines_per_message_fields_with_each_recipient_block() {
+        let reports = parse_delivery_status(
+            Uuid::nil(),
+            b"Reporting-MTA: dns; mx.example.test\r\n\
+              \r\n\
+              Final-Recipient: rfc822; first@example.test\r\n\
+              Action: failed\r\n\
+              Status: 5.1.1\r\n\
+              \r\n\
+              Final-Recipient: rfc822; second@example.test\r\n\
+              Action: delayed\r\n\
+              Status: 4.2.0\r\n",
+        )
+        .unwrap();
+
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].reporting_mta, "mx.example.test");
+        assert_eq!(reports[0].recipient, "first@example.test");
+        assert_eq!(reports[1].recipient, "second@example.test");
+        assert_eq!(reports[1].status.action, DsnAction::Delayed);
     }
 }

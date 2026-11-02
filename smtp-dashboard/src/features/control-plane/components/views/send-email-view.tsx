@@ -17,6 +17,8 @@ type SendEmailViewProps = {
   sendingConfig: SendingConfig;
   subject: string;
   body: string;
+  htmlBody: string;
+  attachments: File[];
   composeErrors: Partial<Record<ComposeField, string>>;
   sending: boolean;
   loading: boolean;
@@ -28,6 +30,8 @@ type SendEmailViewProps = {
   onBccChange: (value: string) => void;
   onSubjectChange: (value: string) => void;
   onBodyChange: (value: string) => void;
+  onHTMLChange: (value: string) => void;
+  onAttachmentsChange: (files: File[]) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onRetry: () => void;
 };
@@ -48,6 +52,8 @@ export function SendEmailView({
   sendingConfig,
   subject,
   body,
+  htmlBody,
+  attachments,
   composeErrors,
   sending,
   loading,
@@ -59,6 +65,8 @@ export function SendEmailView({
   onBccChange,
   onSubjectChange,
   onBodyChange,
+  onHTMLChange,
+  onAttachmentsChange,
   onSubmit,
   onRetry,
 }: SendEmailViewProps) {
@@ -72,7 +80,7 @@ export function SendEmailView({
           <div className="subtle-callout" role="status">
             {sendingConfig.error
               ? `Could not check the SMTP sending configuration: ${sendingConfig.error}`
-              : "Email sending is not configured. An app admin must set up the shared Gmail or Brevo SMTP connection on the server before you can send."}
+              : "Email sending is not configured. An app admin must set up the server-side SMTP transport before you can send."}
           </div>
         )}
         <form className="composer-form" onSubmit={onSubmit} noValidate>
@@ -189,11 +197,40 @@ export function SendEmailView({
           />
           {fieldError("message-body", composeErrors.body)}
 
+          <label htmlFor="html-body">HTML alternative (optional)</label>
+          <textarea
+            className="message-body"
+            id="html-body"
+            onChange={(event) => onHTMLChange(event.target.value)}
+            placeholder="<p>Optional HTML version of your message</p>"
+            rows={6}
+            value={htmlBody}
+          />
+
+          <label htmlFor="attachments">Attachments (optional)</label>
+          <input
+            id="attachments"
+            multiple
+            onChange={(event) =>
+              onAttachmentsChange(Array.from(event.currentTarget.files ?? []))
+            }
+            type="file"
+          />
+          {attachments.length > 0 && (
+            <ul aria-label="Selected attachments" className="selected-attachments">
+              {attachments.map((file) => (
+                <li key={`${file.name}:${file.size}:${file.lastModified}`}>
+                  {file.name} · {file.size.toLocaleString()} bytes
+                </li>
+              ))}
+            </ul>
+          )}
+
           <div className="composer-footer">
             <span>
               {sendingConfig.relay_ready
-                ? `Sending as ${sendingConfig.from} · Plain text`
-                : "SMTP relay required · Plain text"}
+                ? `Sending as ${sendingConfig.from} · MIME text, HTML, and attachments`
+                : "SMTP transport required"}
             </span>
             <button
               className="button button-primary"
@@ -217,7 +254,8 @@ export function SendEmailView({
             <span>
               <strong>Messages go through the shared SMTP account</strong>
               <small>
-                The app admin configures Gmail SMTP or Brevo SMTP on the server.
+                The app admin configures the SMTP relay on the server. Provider
+                credentials are never sent by the browser.
               </small>
             </span>
           </li>

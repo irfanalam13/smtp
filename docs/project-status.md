@@ -60,6 +60,14 @@ Phases 01–10 is in the [phase integration review](phase-integration.md).
   per-recipient delivery records, and domain-partitioned claims.
 - A separate real outbound SMTP worker connected to canonical-message
   validation and per-recipient results; delivery remains disabled by default.
+- Tenant-scoped `POST /v1/emails/send`, durable message status, recipient and
+  attempt-history reads, and dashboard submission/activity views. A successful
+  queue request returns `202 Accepted`; only an actual final SMTP success is
+  recorded as `accepted_by_remote`.
+- The isolated Mailpit verifier exercised HTTP authorization and idempotency,
+  PostgreSQL queue persistence, real-worker delivery, Mailpit capture, and
+  persisted status/recipient/attempt APIs. This proves remote SMTP acceptance
+  in the local test profile, not inbox placement or external-provider readiness.
 - Tenant, domain, API-key, role, scope, and audit foundations.
 - M08 mailbox data-plane service with signed Go-to-Rust requests, mailbox and
   alias/permission administration, folder and message mutations, quota
@@ -115,8 +123,9 @@ operations remain incomplete.
   workload identity before enabling hosted-mailbox traffic.
 - Add durable object storage and scanning integration for raw messages and
   attachments.
-- Add persisted delivery read models, bounce handling, suppression, retention,
-  and abuse controls.
+- Extend delivery event/read-model coverage and complete bounce handling,
+  suppression, retention, and abuse controls; the current message status,
+  recipient, and attempt-history APIs cover the submitted-message path only.
 - Complete tenant-managed DKIM key storage, rotation APIs, and interoperability
   verification beyond the current file-projected Ed25519 signer.
 - Choose and configure a production runtime, secrets manager, observability

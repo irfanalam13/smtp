@@ -96,7 +96,7 @@ impl DeliveryConfig {
         let max_concurrent = env_usize("SMTP_DELIVERY_MAX_CONCURRENT", 16)?;
         let max_message_bytes = env_usize("SMTP_DELIVERY_MAX_MESSAGE_BYTES", 10 * 1024 * 1024)?;
         let allowlist = env_string("SMTP_DELIVERY_ALLOWLIST", "")?;
-        let dkim_key_dir = std::env::var_os("SMTP_DKIM_KEY_DIR").map(PathBuf::from);
+        let dkim_key_dir = optional_env("SMTP_DKIM_KEY_DIR")?.map(PathBuf::from);
         let smtp_relay = smtp_relay_from_env(
             env_string("APP_ENVIRONMENT", "")?
                 .trim()

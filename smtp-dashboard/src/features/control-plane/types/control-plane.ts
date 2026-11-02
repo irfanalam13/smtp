@@ -160,17 +160,50 @@ export type SubmissionAccepted = {
   message: string;
 };
 
+export type EmailSendAccepted = {
+  id: string;
+  status: "queued";
+  message: string;
+};
+
+export type EmailAttachmentRequest = {
+  filename: string;
+  content_type: string;
+  content_base64: string;
+  content_id?: string;
+  inline?: boolean;
+};
+
 export type SubmissionAttempt = {
   id: number;
   attempt_number: number;
   recipient: string;
   started_at: string;
   finished_at?: string | null;
-  outcome: "simulated_success" | "failure" | string;
+  outcome:
+    | "in_progress"
+    | "accepted_by_remote"
+    | "temporary_failure"
+    | "permanent_failure"
+    | "uncertain"
+    | "suppressed"
+    | string;
   error_category?: string | null;
   diagnostic?: string | null;
   smtp_code?: number | null;
   remote_host?: string | null;
+};
+
+export type SubmissionRecipient = {
+  recipient: string;
+  kind: "to" | "cc" | "bcc";
+  state: string;
+  attempt_count: number;
+  next_attempt_at?: string | null;
+  smtp_code?: number | null;
+  diagnostic?: string | null;
+  remote_host?: string | null;
+  accepted_at?: string | null;
 };
 
 export type VerificationChallenge = {

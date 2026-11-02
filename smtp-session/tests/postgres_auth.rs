@@ -605,7 +605,7 @@ async fn python_smtplib_completes_starttls_authenticated_submission() {
     let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
         .expect("generate test certificate");
     let private_key =
-        rustls::pki_types::PrivateKeyDer::Pkcs8(certificate.key_pair.serialize_der().into());
+        rustls::pki_types::PrivateKeyDer::Pkcs8(certificate.signing_key.serialize_der().into());
     let tls = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![certificate.cert.der().clone()], private_key)

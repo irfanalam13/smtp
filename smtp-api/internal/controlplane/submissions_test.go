@@ -3,11 +3,16 @@ package controlplane
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"os"
 	"strings"
 	"testing"
@@ -53,7 +58,14 @@ func TestNormalizeSubmissionAndBuildMessage(t *testing.T) {
 	if submission.Text != "first line\r\nsecond line" {
 		t.Fatalf("newlines were not normalized: %q", submission.Text)
 	}
-	message := submissionMessage(submission, "00000000-0000-0000-0000-000000000001", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	message, err := submissionMessage(
+		submission,
+		"00000000-0000-0000-0000-000000000001",
+		time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Contains(message, []byte("Content-Transfer-Encoding: base64\r\n")) ||
 		bytes.Contains(message, []byte("Hello, 世界")) ||
 		!bytes.Contains(message, []byte("Message-ID: <00000000-0000-0000-0000-000000000001@smtp-platform.local>\r\n")) {
@@ -79,7 +91,10 @@ func TestSubmissionMessageFoldsGeneratedHeadersAndIndexesCanonicalMetadata(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := submissionMessage(submission, "canonical-id", time.Now())
+	message, err := submissionMessage(submission, "canonical-id", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, line := range bytes.Split(message, []byte("\r\n")) {
 		if len(line) > 998 {
 			t.Fatalf("generated header/body line exceeds RFC limit: %d bytes", len(line))
@@ -101,6 +116,31 @@ func TestSubmissionMessageFoldsGeneratedHeadersAndIndexesCanonicalMetadata(t *te
 	}
 }
 
+func TestSubmissionMessageFoldsLongUnicodeSubjectWithoutChangingIt(t *testing.T) {
+	submission, err := normalizeSubmission(submissionRequest{
+		From:    "sender@example.test",
+		To:      []string{"person@example.test"},
+		Subject: strings.Repeat("界", 300),
+		Text:    "body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := submissionMessage(submission, "long-unicode", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range bytes.Split(message, []byte("\r\n")) {
+		if len(line) > 998 {
+			t.Fatalf("generated line exceeds RFC limit: %d bytes", len(line))
+		}
+	}
+	subject, err := submissionSubject(message)
+	if err != nil || subject != submission.Subject {
+		t.Fatalf("decoded subject length=%d err=%v", len(subject), err)
+	}
+}
+
 func TestSubmissionKeepsCcAndBccSeparateAndNeverWritesBccHeader(t *testing.T) {
 	submission, err := normalizeSubmission(submissionRequest{
 		From: "sender@example.test",
@@ -112,7 +152,10 @@ func TestSubmissionKeepsCcAndBccSeparateAndNeverWritesBccHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := submissionMessage(submission, "bcc-test", time.Now())
+	message, err := submissionMessage(submission, "bcc-test", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Contains(message, []byte("Cc: cc@example.test\r\n")) ||
 		bytes.Contains(message, []byte("Bcc:")) ||
 		bytes.Contains(message, []byte("hidden@example.test")) {
@@ -130,6 +173,107 @@ func TestSubmissionKeepsCcAndBccSeparateAndNeverWritesBccHeader(t *testing.T) {
 	}
 	if len(submission.Bcc) != 1 || submission.Bcc[0] != "hidden@example.test" {
 		t.Fatalf("envelope Bcc recipient was lost: %#v", submission.Bcc)
+	}
+}
+
+func TestSubmissionBuildsAlternativeAndAttachmentMIMEWithoutLeakingBcc(t *testing.T) {
+	attachmentContent := []byte{0, 1, 2, 0xfe, 0xff}
+	submission, err := normalizeSubmission(submissionRequest{
+		From:    "sender@example.test",
+		To:      []string{"to@example.test"},
+		Bcc:     []string{"hidden@example.test"},
+		ReplyTo: "reply@example.test",
+		Subject: "Hello, 世界",
+		Text:    "Plain text",
+		HTML:    "<p>HTML body</p>",
+		Attachments: []submissionAttachmentRequest{{
+			Filename:      "résumé.bin",
+			ContentType:   "application/octet-stream",
+			ContentBase64: base64.StdEncoding.EncodeToString(attachmentContent),
+			ContentID:     "inline-part",
+			Inline:        true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := submissionMessage(submission, "mime-test", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(message, []byte("Bcc:")) || bytes.Contains(message, []byte("hidden@example.test")) {
+		t.Fatalf("Bcc recipient leaked into RFC 5322 message: %q", message)
+	}
+	parsed, err := mail.ReadMessage(bytes.NewReader(message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Header.Get("Reply-To") != "reply@example.test" {
+		t.Fatalf("Reply-To header = %q", parsed.Header.Get("Reply-To"))
+	}
+	mediaType, parameters, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/mixed" {
+		t.Fatalf("top-level MIME type=%q err=%v", mediaType, err)
+	}
+	mixed := multipart.NewReader(parsed.Body, parameters["boundary"])
+	bodyPart, err := mixed.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyType, bodyParameters, err := mime.ParseMediaType(bodyPart.Header.Get("Content-Type"))
+	if err != nil || bodyType != "multipart/alternative" {
+		t.Fatalf("body MIME type=%q err=%v", bodyType, err)
+	}
+	alternative := multipart.NewReader(bodyPart, bodyParameters["boundary"])
+	textPart, err := alternative.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, textPart))
+	if err != nil || string(text) != "Plain text" {
+		t.Fatalf("plain alternative=%q err=%v", text, err)
+	}
+	htmlPart, err := alternative.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	html, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, htmlPart))
+	if err != nil || string(html) != "<p>HTML body</p>" {
+		t.Fatalf("HTML alternative=%q err=%v", html, err)
+	}
+	if _, err := alternative.NextPart(); !errors.Is(err, io.EOF) {
+		t.Fatalf("unexpected extra alternative part: %v", err)
+	}
+	attachment, err := mixed.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, dispositionParams, err := mime.ParseMediaType(attachment.Header.Get("Content-Disposition"))
+	if err != nil || dispositionParams["filename"] != "résumé.bin" {
+		t.Fatalf("attachment filename=%q err=%v", dispositionParams["filename"], err)
+	}
+	if attachment.Header.Get("Content-ID") != "<inline-part>" {
+		t.Fatalf("attachment Content-ID=%q", attachment.Header.Get("Content-ID"))
+	}
+	decodedAttachment, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, attachment))
+	if err != nil || !bytes.Equal(decodedAttachment, attachmentContent) {
+		t.Fatalf("attachment bytes=%v err=%v", decodedAttachment, err)
+	}
+	metadata, err := indexedSubmissionMetadata(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := metadata["body_text"].([]string); len(got) != 1 || got[0] != "Plain text" {
+		t.Fatalf("indexed text body=%#v", got)
+	}
+	if got := metadata["body_html"].([]string); len(got) != 1 || got[0] != "<p>HTML body</p>" {
+		t.Fatalf("indexed HTML body=%#v", got)
+	}
+	attachments := metadata["attachments"].([]map[string]any)
+	if len(attachments) != 1 || attachments[0]["filename"] != "résumé.bin" ||
+		attachments[0]["content_id"] != "inline-part" || attachments[0]["inline"] != true ||
+		attachments[0]["decoded_size"] != len(attachmentContent) {
+		t.Fatalf("indexed attachment metadata=%#v", attachments)
 	}
 }
 
@@ -303,6 +447,34 @@ func TestSubmissionDeliveryModeSupportsDirectMXWithoutRelayCredentials(t *testin
 	}
 }
 
+func TestEmailSendAliasUsesDurableQueueAndHonestAcceptanceStatus(t *testing.T) {
+	t.Setenv("APP_ENVIRONMENT", "development")
+	t.Setenv("SMTP_DELIVERY_ENABLED", "true")
+	t.Setenv("SMTP_RELAY_HOST", "127.0.0.1")
+	t.Setenv("SMTP_RELAY_PORT", "1025")
+	t.Setenv("SMTP_RELAY_USERNAME", "")
+	t.Setenv("SMTP_RELAY_PASSWORD", "")
+	t.Setenv("SMTP_RELAY_FROM", "sender@example.test")
+	t.Setenv("SMTP_DELIVERY_ALLOWLIST", "")
+	t.Setenv("SMTP_DKIM_KEY_DIR", "")
+	handler := Handler{Store: NewStore(), DevMode: true}.Routes()
+	body := `{"from":"sender@example.test","to":["person@example.test"],"subject":"test","text":"body","html":"<p>body</p>","attachments":[]}`
+
+	for _, path := range []string{"/v1/emails/send", "/v1/submissions"} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		request.Header.Set("X-Dev-Subject", "email-send-alias-test")
+		request.Header.Set("Idempotency-Key", "alias-test-"+strings.ReplaceAll(path, "/", "-"))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s without PostgreSQL returned %d: %s", path, response.Code, response.Body)
+		}
+		if !strings.Contains(strings.ToLower(response.Body.String()), "submission_unavailable") {
+			t.Fatalf("%s did not report durable queue unavailability: %s", path, response.Body)
+		}
+	}
+}
+
 func TestSubmissionHandlerReportsMissingQueue(t *testing.T) {
 	handler := Handler{Store: NewStore(), DevMode: true}.Routes()
 	request := httptest.NewRequest(
@@ -422,6 +594,12 @@ func TestPostgreSQLSubmissionQueueIntegration(t *testing.T) {
 		To:      []string{"person@example.test", "other@example.test"},
 		Subject: "Durable submission",
 		Text:    "Queue contract test",
+		HTML:    "<p>Queue contract test</p>",
+		Attachments: []submissionAttachmentRequest{{
+			Filename:      "fixture.txt",
+			ContentType:   "text/plain",
+			ContentBase64: base64.StdEncoding.EncodeToString([]byte("attachment bytes")),
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -459,8 +637,18 @@ func TestPostgreSQLSubmissionQueueIntegration(t *testing.T) {
 		t.Fatalf("read canonical queued metadata: %v", err)
 	}
 	if schemaVersion != 1 || parsedMetadata["subject"] != submission.Subject ||
-		parsedMetadata["message_id"] != first.ID+"@smtp-platform.local" {
+		parsedMetadata["message_id"] != first.ID+"@smtp-platform.local" ||
+		parsedMetadata["body_html"] == nil || parsedMetadata["attachments"] == nil {
 		t.Fatalf("canonical queued metadata=%#v schema=%d", parsedMetadata, schemaVersion)
+	}
+	var storedMessage []byte
+	if err := pool.QueryRow(ctx, "SELECT body FROM mail_messages WHERE id = $1", first.ID).Scan(&storedMessage); err != nil {
+		t.Fatalf("read stored canonical MIME message: %v", err)
+	}
+	if !bytes.Contains(storedMessage, []byte("multipart/mixed")) ||
+		!bytes.Contains(storedMessage, []byte("multipart/alternative")) ||
+		bytes.Contains(storedMessage, []byte("Bcc:")) {
+		t.Fatalf("stored MIME message is incomplete or leaks Bcc: %q", storedMessage)
 	}
 	if queuedTenantID != principal.TenantID || senderDomain != "example.test" ||
 		deliveryMode != "direct_mx" || dkimKeyRef != "secret-manager://dkim/example.test" {
@@ -505,6 +693,14 @@ func TestPostgreSQLSubmissionQueueIntegration(t *testing.T) {
 	if _, err := repository.ListSubmissionAttempts(ctx, otherTenant, first.ID); err != ErrNotFound {
 		t.Fatalf("cross-tenant activity lookup returned %v", err)
 	}
+	if _, err := repository.ListSubmissionRecipients(ctx, otherTenant, first.ID); err != ErrNotFound {
+		t.Fatalf("cross-tenant recipient lookup returned %v", err)
+	}
+	recipients, err := repository.ListSubmissionRecipients(ctx, principal, first.ID)
+	if err != nil || len(recipients) != 2 || recipients[0].State != "pending" ||
+		recipients[0].AttemptCount != 0 {
+		t.Fatalf("submission recipients=%#v err=%v", recipients, err)
+	}
 }
 
 func TestSubmissionAttemptsRejectsInvalidIDsAndMissingQueue(t *testing.T) {
@@ -528,5 +724,28 @@ func TestSubmissionAttemptsRejectsInvalidIDsAndMissingQueue(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("missing PostgreSQL status=%d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+
+	for _, path := range []string{
+		"/v1/emails",
+		"/v1/emails/00000000-0000-4000-8000-000000000001",
+		"/v1/emails/00000000-0000-4000-8000-000000000001/events",
+		"/v1/emails/00000000-0000-4000-8000-000000000001/recipients",
+	} {
+		request = httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-Dev-Subject", "activity-test")
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s without PostgreSQL returned %d: %s", path, response.Code, response.Body)
+		}
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/v1/emails/not-a-uuid", nil)
+	request.Header.Set("X-Dev-Subject", "activity-test")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid email ID status=%d, want %d", response.Code, http.StatusBadRequest)
 	}
 }

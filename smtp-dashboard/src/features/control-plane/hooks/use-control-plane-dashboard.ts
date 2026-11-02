@@ -24,6 +24,7 @@ import {
   listMailboxes,
   listSubmissions,
   listSubmissionAttempts,
+  listSubmissionRecipients,
   revokeApiKey,
   runDomainChecks as runDomainChecksRequest,
   submitMessage,
@@ -31,6 +32,7 @@ import {
 import type {
   APIKeyScope,
   ApiKey,
+  EmailAttachmentRequest,
   Domain,
   DomainCheck,
   DomainReadiness,
@@ -41,6 +43,7 @@ import type {
   Principal,
   Submission,
   SubmissionAttempt,
+  SubmissionRecipient,
   SendingConfig,
   Tenant,
   Usage,
@@ -129,6 +132,9 @@ export function useControlPlaneDashboard() {
   const [submissionAttempts, setSubmissionAttempts] = useState<
     SubmissionAttempt[]
   >([]);
+  const [submissionRecipients, setSubmissionRecipients] = useState<
+    SubmissionRecipient[]
+  >([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState("");
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -173,6 +179,8 @@ export function useControlPlaneDashboard() {
   const [bcc, setBcc] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [htmlBody, setHtmlBody] = useState("");
+  const [attachments, setAttachments] = useState<File[]>([]);
   const [composeErrors, setComposeErrors] = useState<
     Partial<Record<ComposeField, string>>
   >({});
@@ -740,23 +748,34 @@ export function useControlPlaneDashboard() {
     setActivitySubmissionId(submissionId);
     setActivityError("");
     setSubmissionAttempts([]);
+    setSubmissionRecipients([]);
     if (!submissionId) {
       setActivityLoading(false);
       return;
     }
 
     setActivityLoading(true);
-    const result = await capture(
-      listSubmissionAttempts(requestContext, submissionId, controller.signal),
-    );
+    const [attemptsResult, recipientsResult] = await Promise.all([
+      capture(
+        listSubmissionAttempts(requestContext, submissionId, controller.signal),
+      ),
+      capture(
+        listSubmissionRecipients(requestContext, submissionId, controller.signal),
+      ),
+    ]);
     if (requestId !== activityRequest.current || controller.signal.aborted) {
       return;
     }
-    if (result.ok) {
-      setSubmissionAttempts(result.value.items);
-    } else {
-      setActivityError(messageOf(result.error));
+    if (attemptsResult.ok) {
+      setSubmissionAttempts(attemptsResult.value.items);
     }
+    if (recipientsResult.ok) {
+      setSubmissionRecipients(recipientsResult.value.items);
+    }
+    const errors = [attemptsResult, recipientsResult]
+      .filter((result): result is { ok: false; error: unknown } => !result.ok)
+      .map((result) => messageOf(result.error));
+    setActivityError(errors.join(" "));
     setActivityLoading(false);
   }
 
@@ -767,6 +786,11 @@ export function useControlPlaneDashboard() {
   ) {
     setter(value);
     setComposeErrors((current) => ({ ...current, [field]: undefined }));
+    setSubmissionIdempotencyKey("");
+  }
+
+  function updateAttachments(files: File[]) {
+    setAttachments(files);
     setSubmissionIdempotencyKey("");
   }
 
@@ -786,6 +810,17 @@ export function useControlPlaneDashboard() {
     });
     setComposeErrors(validation.errors);
     if (Object.keys(validation.errors).length > 0) return;
+    if (attachments.length > 25) {
+      setActionError("Choose no more than 25 attachments.");
+      return;
+    }
+    if (
+      attachments.reduce((total, file) => total + file.size, 0) >
+      7 * 1024 * 1024
+    ) {
+      setActionError("Attachments must total 7 MiB or less.");
+      return;
+    }
 
     sendingRef.current = true;
     setSending(true);
@@ -795,6 +830,22 @@ export function useControlPlaneDashboard() {
       if (!submissionIdempotencyKey) {
         setSubmissionIdempotencyKey(idempotencyKey);
       }
+      const encodedAttachments: EmailAttachmentRequest[] = await Promise.all(
+        attachments.map(async (file) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let binary = "";
+          for (let offset = 0; offset < bytes.length; offset += 32 * 1024) {
+            binary += String.fromCharCode(
+              ...bytes.subarray(offset, offset + 32 * 1024),
+            );
+          }
+          return {
+            filename: file.name,
+            content_type: file.type || "application/octet-stream",
+            content_base64: window.btoa(binary),
+          };
+        }),
+      );
       const accepted = await submitMessage(requestContext, idempotencyKey, {
         from: sender,
         to: validation.to,
@@ -802,15 +853,11 @@ export function useControlPlaneDashboard() {
         bcc: validation.bcc,
         subject,
         text: body,
+        html: htmlBody || undefined,
+        attachments: encodedAttachments,
       });
-      setSubmissions((current) => [
-        accepted.submission,
-        ...current.filter((item) => item.id !== accepted.submission.id),
-      ]);
       setActionMessage(
-        accepted.created
-          ? accepted.message
-          : `This idempotent retry refers to the earlier submission. ${accepted.message}`,
+        `${accepted.message} ID: ${accepted.id}. Delivery is not yet confirmed.`,
       );
       setSubmissionIdempotencyKey("");
       setSender("");
@@ -819,6 +866,8 @@ export function useControlPlaneDashboard() {
       setBcc("");
       setSubject("");
       setBody("");
+      setHtmlBody("");
+      setAttachments([]);
       setComposeErrors({});
       await load();
     } catch (error) {
@@ -858,6 +907,7 @@ export function useControlPlaneDashboard() {
     sendingConfig,
     activitySubmissionId,
     submissionAttempts,
+    submissionRecipients,
     activityLoading,
     activityError,
     usage,
@@ -910,6 +960,13 @@ export function useControlPlaneDashboard() {
       updateComposeField("subject", setSubject, value),
     body,
     setBody: (value: string) => updateComposeField("body", setBody, value),
+    htmlBody,
+    setHtmlBody: (value: string) => {
+      setHtmlBody(value);
+      setSubmissionIdempotencyKey("");
+    },
+    attachments,
+    updateAttachments,
     composeErrors,
     updateComposeField,
     sending,

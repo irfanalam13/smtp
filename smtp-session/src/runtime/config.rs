@@ -335,7 +335,7 @@ mod tests {
             let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
                 .expect("generate test certificate");
             fs::write(&self.certificate, certified.cert.pem()).expect("write test certificate");
-            fs::write(&self.private_key, certified.key_pair.serialize_pem())
+            fs::write(&self.private_key, certified.signing_key.serialize_pem())
                 .expect("write test private key");
         }
     }

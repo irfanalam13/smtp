@@ -140,6 +140,7 @@ func (repository *PostgreSQLRepository) registerPasswordAccountWithProfile(
 	encryptionKey []byte,
 	notification *authmail.Message,
 ) (RegisteredAccount, error) {
+	email = normalizeAccountEmail(email)
 	if !validEmail(email) || passwordHash == "" || len(passwordHash) > 512 ||
 		!validName(firstName, 2, 50) || !validName(lastName, 2, 50) ||
 		!validOptionalField(phoneNumber, 7, 32) || !validOptionalField(country, 2, 100) ||
@@ -241,6 +242,7 @@ func (repository *PostgreSQLRepository) createPasswordEmailToken(
 	encryptionKey []byte,
 	notification *authmail.Message,
 ) (bool, error) {
+	email = normalizeAccountEmail(email)
 	if !validEmail(email) || (purpose != "verify_email" && purpose != "reset_password") ||
 		!expiresAt.After(time.Now()) {
 		return false, ErrInvalid
@@ -314,6 +316,7 @@ func (repository *PostgreSQLRepository) PasswordAccount(
 	ctx context.Context,
 	email string,
 ) (PasswordAccount, error) {
+	email = normalizeAccountEmail(email)
 	if !validEmail(email) {
 		return PasswordAccount{}, ErrUnauthorized
 	}
@@ -443,4 +446,8 @@ func validEmail(email string) bool {
 	return len(email) >= 3 && len(email) <= 320 &&
 		strings.TrimSpace(email) == email &&
 		!strings.ContainsAny(email, "\r\n\t ")
+}
+
+func normalizeAccountEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
 }

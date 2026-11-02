@@ -64,7 +64,7 @@ async fn tls_connection_serves_capability_noop_and_logout() {
     let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
         .expect("generate test certificate");
     let certificate_der = certificate.cert.der().clone();
-    let private_key = PrivateKeyDer::Pkcs8(certificate.key_pair.serialize_der().into());
+    let private_key = PrivateKeyDer::Pkcs8(certificate.signing_key.serialize_der().into());
     let server_config =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()

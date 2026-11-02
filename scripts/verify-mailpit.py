@@ -20,8 +20,10 @@ import json
 import socket
 import base64
 import hashlib
+import shutil
 import urllib.request
 import urllib.error
+from urllib.parse import urlparse
 import subprocess
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -138,33 +140,22 @@ def main():
     log_ok(f"SMTP_RELAY_FROM = {relay_from}")
 
     log_step("2. Verifying Mailpit Server Reachability")
-    # Check SMTP port 1025
-    if not is_port_open("127.0.0.1", 1025):
-        log_err("Mailpit SMTP at 127.0.0.1:1025 is NOT reachable. Please run 'mailpit' first.")
+    mailpit_smtp = is_port_open("127.0.0.1", 1025)
+    mailpit_web = is_port_open("127.0.0.1", 8025)
+    if mailpit_smtp != mailpit_web:
+        log_err("Only one Mailpit port is available; refusing to attach to a partial service")
         return 1
-    log_ok("Mailpit SMTP server is listening on 127.0.0.1:1025")
+    log_ok("Mailpit is available or will be started for this verification")
 
-    # Check Web/API port 8025
-    if not is_port_open("127.0.0.1", 8025):
-        log_err("Mailpit Web UI / API at 127.0.0.1:8025 is NOT reachable.")
-        return 1
-    
-    # Query Mailpit API
-    req = urllib.request.Request("http://127.0.0.1:8025/api/v1/messages")
-    try:
-        with urllib.request.urlopen(req, timeout=3.0) as resp:
-            data = json.loads(resp.read().decode())
-            initial_count = data.get("total", 0)
-            log_ok(f"Mailpit API is responding at http://127.0.0.1:8025 (currently {initial_count} messages)")
-    except Exception as e:
-        log_err(f"Failed to query Mailpit API: {e}")
-        return 1
-
-    log_step("3. Verifying PostgreSQL Health & Migration 32")
+    log_step("3. Verifying PostgreSQL Health & Latest Migration")
     db_url = env.get("DATABASE_URL")
     test_db_url = env.get("TEST_DATABASE_URL")
     if not db_url:
         log_err("DATABASE_URL is not set")
+        return 1
+    database = urlparse(db_url)
+    if database.hostname not in {"localhost", "127.0.0.1", "::1"} or database.path != "/smtp_platform":
+        log_err("Refusing to modify a non-loopback database or database not named smtp_platform")
         return 1
     
     # Check docker postgres container
@@ -180,8 +171,8 @@ def main():
         log_ok(f"Connected to application database: {app_db_id}")
         app_version = psql_query(db_url, "SELECT version || '|' || dirty FROM schema_migrations")
         ver, dirty = app_version.split("|")
-        if int(ver) >= 32 and dirty.lower() in ("f", "false"):
-            log_ok(f"Application database migration version is {ver} (clean, migration 32 applied)")
+        if int(ver) >= 44 and dirty.lower() in ("f", "false"):
+            log_ok(f"Application database migration version is {ver} (clean, latest migration applied)")
         else:
             log_err(f"Application database migration is at {ver} (dirty={dirty})")
             return 1
@@ -196,8 +187,8 @@ def main():
             log_ok(f"Connected to test database: {test_db_id}")
             test_version = psql_query(test_db_url, "SELECT version || '|' || dirty FROM schema_migrations")
             t_ver, t_dirty = test_version.split("|")
-            if int(t_ver) >= 32 and t_dirty.lower() in ("f", "false"):
-                log_ok(f"Test database migration version is {t_ver} (clean, migration 32 applied)")
+            if int(t_ver) >= 44 and t_dirty.lower() in ("f", "false"):
+                log_ok(f"Test database migration version is {t_ver} (clean, latest migration applied)")
             else:
                 log_warn(f"Test database migration is at {t_ver} (dirty={t_dirty})")
         except Exception as e:
@@ -208,6 +199,29 @@ def main():
     tenant_b_id = "22222222-2222-4222-8222-222222222222"
     key_a_id = "11111111-1111-4111-8111-111111111114"
     key_b_id = "22222222-2222-4222-8222-222222222225"
+
+    psql_query(db_url, """
+        INSERT INTO tenants (id, name) VALUES
+            ('11111111-1111-4111-8111-111111111111', 'Mailpit E2E tenant A'),
+            ('22222222-2222-4222-8222-222222222222', 'Mailpit E2E tenant B')
+        ON CONFLICT (id) DO NOTHING;
+        INSERT INTO domains (id, tenant_id, domain, status) VALUES
+            ('11111111-1111-4111-8111-111111111112',
+             '11111111-1111-4111-8111-111111111111', 'example.test', 'verified'),
+            ('22222222-2222-4222-8222-222222222223',
+             '22222222-2222-4222-8222-222222222222', 'tenant-b.example.test', 'verified')
+        ON CONFLICT (id) DO NOTHING;
+        INSERT INTO api_keys (id, tenant_id, name, prefix, secret_hash, scopes) VALUES
+            ('11111111-1111-4111-8111-111111111114',
+             '11111111-1111-4111-8111-111111111111', 'Mailpit E2E key A',
+             'sp_fixture_a', decode(repeat('00', 32), 'hex'),
+             ARRAY['delivery:write', 'delivery:read']),
+            ('22222222-2222-4222-8222-222222222225',
+             '22222222-2222-4222-8222-222222222222', 'Mailpit E2E key B',
+             'sp_fixture_b', decode(repeat('00', 32), 'hex'),
+             ARRAY['delivery:write', 'delivery:read'])
+        ON CONFLICT (id) DO NOTHING;
+    """)
 
     t_a_check = psql_query(db_url, f"SELECT name FROM tenants WHERE id = '{tenant_a_id}'")
     d_a_check = psql_query(db_url, f"SELECT domain || '|' || status FROM domains WHERE tenant_id = '{tenant_a_id}' AND status = 'verified'")
@@ -221,8 +235,8 @@ def main():
     secret_a, prefix_a, hash_a = make_api_key()
     secret_b, prefix_b, hash_b = make_api_key()
 
-    psql_query(db_url, f"UPDATE api_keys SET prefix = '{prefix_a}', secret_hash = decode('{hash_a}', 'hex'), revoked_at = NULL WHERE id = '{key_a_id}'")
-    psql_query(db_url, f"UPDATE api_keys SET prefix = '{prefix_b}', secret_hash = decode('{hash_b}', 'hex'), revoked_at = NULL WHERE id = '{key_b_id}'")
+    psql_query(db_url, f"UPDATE api_keys SET prefix = '{prefix_a}', secret_hash = decode('{hash_a}', 'hex'), scopes = ARRAY['delivery:write', 'delivery:read'], revoked_at = NULL WHERE id = '{key_a_id}'")
+    psql_query(db_url, f"UPDATE api_keys SET prefix = '{prefix_b}', secret_hash = decode('{hash_b}', 'hex'), scopes = ARRAY['delivery:write', 'delivery:read'], revoked_at = NULL WHERE id = '{key_b_id}'")
     log_ok("Safely synchronized test credentials for existing fixtures (credentials held in memory only)")
 
     log_step("5. Starting & Validating Required Services")
@@ -237,10 +251,42 @@ def main():
         return proc
 
     try:
+        mailpit_smtp = is_port_open("127.0.0.1", 1025)
+        mailpit_web = is_port_open("127.0.0.1", 8025)
+        if not mailpit_smtp and not mailpit_web:
+            if not shutil.which("mailpit"):
+                log_err("Mailpit is not running and the 'mailpit' executable is unavailable")
+                return 1
+            mailpit_proc = start_bg(
+                ["mailpit", "--smtp", "127.0.0.1:1025", "--listen", "127.0.0.1:8025"],
+                "Mailpit",
+            )
+            for _ in range(40):
+                if is_port_open("127.0.0.1", 1025) and is_port_open("127.0.0.1", 8025):
+                    break
+                if mailpit_proc.poll() is not None:
+                    log_err("Mailpit exited during startup")
+                    return 1
+                time.sleep(0.25)
+            if not is_port_open("127.0.0.1", 1025) or not is_port_open("127.0.0.1", 8025):
+                log_err("Mailpit did not become ready on ports 1025 and 8025")
+                return 1
+        log_ok("Mailpit SMTP and Web/API ports are reachable")
+
+        req = urllib.request.Request("http://127.0.0.1:8025/api/v1/messages")
+        try:
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                data = json.loads(resp.read().decode())
+                initial_count = data.get("total", 0)
+                log_ok(f"Mailpit API is responding (currently {initial_count} messages)")
+        except Exception as e:
+            log_err(f"Failed to query Mailpit API: {e}")
+            return 1
+
         # Check API (8080)
         if not is_port_open("127.0.0.1", 8080):
             start_bg(["go", "run", "./smtp-api/cmd/api"], "API")
-            for _ in range(30):
+            for _ in range(90):
                 if is_port_open("127.0.0.1", 8080):
                     break
                 time.sleep(0.3)
@@ -257,7 +303,7 @@ def main():
         # Check Mailbox service (8081)
         if not is_port_open("127.0.0.1", 8081):
             start_bg(["cargo", "run", "-p", "mailbox-service"], "Mailbox Service")
-            for _ in range(40):
+            for _ in range(120):
                 if is_port_open("127.0.0.1", 8081):
                     break
                 time.sleep(0.3)
@@ -269,7 +315,7 @@ def main():
         # Check SMTP Ingress (2525)
         if not is_port_open("127.0.0.1", 2525):
             start_bg(["cargo", "run", "-p", "smtp-ingress"], "SMTP Ingress")
-            for _ in range(40):
+            for _ in range(120):
                 if is_port_open("127.0.0.1", 2525):
                     break
                 time.sleep(0.3)
@@ -285,8 +331,11 @@ def main():
             log_warn("Dashboard is not currently listening on port 3000")
 
         # Check/Start Outbound Delivery Worker
-        start_bg(["cargo", "run", "-p", "mail-delivery", "--bin", "mail-delivery"], "Delivery Worker")
+        worker_proc = start_bg(["cargo", "run", "-p", "mail-delivery", "--bin", "mail-delivery"], "Delivery Worker")
         time.sleep(1.0)
+        if worker_proc.poll() is not None:
+            log_err("Delivery worker exited during startup")
+            return 1
         log_ok("Rust delivery worker is running with explicit binary: cargo run -p mail-delivery --bin mail-delivery")
 
         log_step("6. Verifying API Authentication, Authorization & Isolation")
@@ -440,6 +489,13 @@ def main():
                         log_ok(f"  To:      {', '.join(to_addrs)}")
                         log_ok(f"  Subject: {msg.get('Subject')}")
                         log_ok(f"  Snippet: {msg.get('Snippet')}")
+                        if (
+                            from_addr != "smtp-test@example.test"
+                            or "recipient@example.test" not in to_addrs
+                            or unique_id not in msg.get("Snippet", "")
+                        ):
+                            log_err("Mailpit captured a message with unexpected envelope or body content")
+                            return 1
                         break
             if captured:
                 break
@@ -447,6 +503,33 @@ def main():
         if not captured:
             log_err("Message was not found in Mailpit!")
             return 1
+
+        # Verify durable status and recipient-level delivery through the public API.
+        status_req = urllib.request.Request(
+            f"http://127.0.0.1:8080/v1/emails/{submission_id}",
+            headers={"Authorization": f"Bearer {secret_a}"}
+        )
+        with urllib.request.urlopen(status_req, timeout=3.0) as resp:
+            status_data = json.loads(resp.read().decode())
+            if status_data.get("id") != submission_id:
+                log_err(f"Status API returned a different email: {status_data}")
+                return 1
+            log_ok(f"Status API returned the persisted email state: {status_data.get('status')}")
+
+        recipients_req = urllib.request.Request(
+            f"http://127.0.0.1:8080/v1/emails/{submission_id}/recipients",
+            headers={"Authorization": f"Bearer {secret_a}"}
+        )
+        with urllib.request.urlopen(recipients_req, timeout=3.0) as resp:
+            recipients_data = json.loads(resp.read().decode()).get("items", [])
+            if not any(
+                item.get("recipient") == "recipient@example.test"
+                and item.get("state") == "accepted_by_remote"
+                for item in recipients_data
+            ):
+                log_err(f"Recipient API did not report remote acceptance: {recipients_data}")
+                return 1
+            log_ok("Recipient API reports accepted_by_remote for the actual recipient")
 
         # Verify Submission Attempts API
         attempts_req = urllib.request.Request(

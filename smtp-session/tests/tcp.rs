@@ -57,7 +57,7 @@ fn tls_config() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
         .expect("generate test certificate");
     let certificate = certified.cert.der().clone();
     let private_key =
-        rustls::pki_types::PrivateKeyDer::Pkcs8(certified.key_pair.serialize_der().into());
+        rustls::pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
     let server = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![certificate.clone()], private_key)
