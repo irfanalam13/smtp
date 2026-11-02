@@ -37,6 +37,10 @@ Documentation was treated as a lead, not as implementation evidence.
   migrated `smtp_platform` database. On 2026-11-02 it passed the full local
   HTTP-to-Mailpit flow, including exact captured recipient/body, persisted
   `accepted_by_remote`, and API status, recipient, and attempt reads.
+- On 2026-11-02, `scripts/run-dev.sh --worker` also started the complete local
+  stack. API readiness, dashboard HTTP, Mailpit API, and mailbox-service HTTP
+  checks passed; the application services were stopped afterward, leaving the
+  disposable PostgreSQL container running.
 - `smtp-queue/src/main.rs` constructs a deterministic `TestProcessor`, but
   `smtp-queue/Cargo.toml` sets `autobins = false` and declares no binary
   target. It is not the worker launched by the local runner. Keep deterministic
@@ -66,7 +70,7 @@ that requirement exists. A build alone does not establish end-to-end behavior.
 | Global PostgreSQL migration validation | `smtp-storage/postgres/*`; `scripts/stage-migrations.sh`; `scripts/validate-migrations.sh` | VERIFIED (44 migrations applied) | Preserve unique migration versions and never rewrite applied history; validate future schema changes using disposable PostgreSQL. |
 | Delivery transport/provider selection | `smtp-delivery/src/outbound/config.rs`, `client.rs`; Go `smtpRelayReady` and `submissionDeliveryMode` | IMPLEMENTED (Mailpit, restricted relay, direct MX profiles) | Make provider/TLS profile explicit, validate partial/ambiguous config and TLS requirements, support generic relay settings without fallback, add sanitized connection-test API and fake SMTP integration tests. Brevo/Gmail require supplied credentials. |
 | Real worker lifecycle | `smtp-delivery/src/main.rs`; `smtp-delivery/src/outbound/worker.rs`; `scripts/run-dev.sh` | TESTED (real worker started and processed the E2E message) | Exercise process restart/lease recovery and graceful drain end-to-end. Do not expose the unconfigured queue test processor as a binary. |
-| Local services and bootstrap | `scripts/bootstrap-dev.sh`, `scripts/run-dev.sh`, `compose.yaml`, `.env.example`, Makefile | TESTED (bootstrap/build and verifier startup/cleanup) | Cover clean `run-dev.sh --worker` start/shutdown, port conflicts, and worker/provider readiness diagnostics. |
+| Local services and bootstrap | `scripts/bootstrap-dev.sh`, `scripts/run-dev.sh`, `compose.yaml`, `.env.example`, Makefile | TESTED (bootstrap/build, verifier, and `run-dev.sh --worker` startup with service readiness) | Cover Ctrl-C cleanup, port conflicts, and dedicated worker/provider readiness diagnostics. |
 | Mailpit proof | `scripts/verify-mailpit.py`; runner Mailpit launch path | VERIFIED (all 12 verification stages passed) | Add attachment capture and broader provider-failure assertions; external-provider credentials remain optional and absent from CI. |
 | Brevo/Gmail/generic SMTP | Shared SMTP client and relay config in `smtp-delivery` | PARTIAL (authenticated SMTP relay path, no named provider contract) | Validate STARTTLS/implicit TLS and auth against controllable fake SMTP server; add opt-in credential tests only when user-supplied secrets exist. Never require secrets in CI. |
 | Direct-MX delivery | `smtp-delivery/src/outbound/{client,dns,processor}.rs` | IMPLEMENTED (allowlisted mode) | Preserve as opt-in; add/verify DNS and destination failure test matrix, no fallback to relay, and document local limitations. |
