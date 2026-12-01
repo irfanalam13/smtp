@@ -17,7 +17,7 @@ hickory-resolver = { version = "0.26.3", default-features = false, features = ["
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt", "json"] }
 webpki-roots = "1.0.4"
-mail-auth = { version = "0.14.1", features = ["generate"] }
+mail-auth = { version = "0.16.1", features = ["generate"] }
 base64.workspace = true
 chrono.workspace = true
 flate2.workspace = true
