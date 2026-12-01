@@ -21,7 +21,7 @@ base64 = "0.22.1"
 serde_json.workspace = true
 serde.workspace = true
 shared-types = { path = "../smtp-core" }
-mail-auth = "0.14.1"
+mail-auth = "0.16.1"
 quick-xml = "0.42.0"
 
 [dev-dependencies]
