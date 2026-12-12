@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,6 +97,17 @@ func (repository *PostgreSQLRepository) enqueueSubmission(
 	if principal.durable {
 		if err := requireVerifiedSenderDomain(ctx, tx, principal, submission.From); err != nil {
 			return Submission{}, false, err
+		}
+	} else {
+		if !validDevelopmentTenantID(principal.TenantID) {
+			return Submission{}, false, ErrInvalid
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO tenants (id, name)
+			VALUES ($1, 'Local development account')
+			ON CONFLICT (id) DO NOTHING
+		`, principal.TenantID); err != nil {
+			return Submission{}, false, fmt.Errorf("persist local development tenant: %w", err)
 		}
 	}
 	recipients := append(append(append([]string{}, submission.To...), submission.Cc...), submission.Bcc...)
@@ -227,6 +239,17 @@ func (repository *PostgreSQLRepository) enqueueSubmission(
 		return Submission{}, false, fmt.Errorf("commit queued submission: %w", err)
 	}
 	return item, true, nil
+}
+
+func validDevelopmentTenantID(value string) bool {
+	if validUUID(value) {
+		return true
+	}
+	if len(value) != 32 {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == 16
 }
 
 func (repository *PostgreSQLRepository) ListSubmissions(

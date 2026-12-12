@@ -172,16 +172,10 @@ fi
 # Port conflict detection before launching services
 check_port() {
   local port="$1"
-  python3 -c "
-import socket, sys
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-try:
-    s.bind(('127.0.0.1', int(sys.argv[1])))
-    s.close()
-    sys.exit(0)
-except OSError:
-    sys.exit(1)
-" "$port"
+  if ss -H -ltn "sport = :$port" | grep -q .; then
+    return 1
+  fi
+  return 0
 }
 
 get_port_owner() {

@@ -505,6 +505,53 @@ func TestPostgreSQLSubmissionQueueIntegration(t *testing.T) {
 	if _, err := repository.ListSubmissionAttempts(ctx, otherTenant, first.ID); err != ErrNotFound {
 		t.Fatalf("cross-tenant activity lookup returned %v", err)
 	}
+
+	developmentTenantID, err := newID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	developmentPrincipal := Principal{TenantID: developmentTenantID}
+	developmentIdempotencyKey := "development-integration-" + id
+	var tenantExists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenants WHERE id = $1)`, developmentTenantID).Scan(&tenantExists); err != nil {
+		t.Fatalf("check development tenant before enqueue: %v", err)
+	}
+	if tenantExists {
+		t.Fatal("development tenant unexpectedly exists before enqueue")
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		if _, err := pool.Exec(cleanupCtx, `
+			DELETE FROM mail_messages
+			WHERE id IN (
+				SELECT message_id FROM mail_idempotency
+				WHERE scope = $1 AND idempotency_key = $2
+			)
+		`, "api:"+developmentTenantID, developmentIdempotencyKey); err != nil {
+			t.Errorf("clean up development queued submission: %v", err)
+		}
+		if _, err := pool.Exec(cleanupCtx, `DELETE FROM tenants WHERE id = $1`, developmentTenantID); err != nil {
+			t.Errorf("clean up development tenant: %v", err)
+		}
+	})
+	developmentSubmission, created, err := repository.EnqueueSubmission(
+		ctx, developmentPrincipal, developmentIdempotencyKey, submission,
+	)
+	if err != nil || !created || developmentSubmission.Status != "queued" {
+		t.Fatalf("development enqueue=%#v created=%t err=%v", developmentSubmission, created, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM mail_messages
+			WHERE id = $1 AND tenant_id = $2
+		)
+	`, developmentSubmission.ID, developmentTenantID).Scan(&tenantExists); err != nil {
+		t.Fatalf("verify development tenant queue row: %v", err)
+	}
+	if !tenantExists {
+		t.Fatal("development submission was not stored with its tenant")
+	}
 }
 
 func TestSubmissionAttemptsRejectsInvalidIDsAndMissingQueue(t *testing.T) {

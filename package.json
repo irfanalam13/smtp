@@ -21,7 +21,7 @@
     }
   },
   "devDependencies": {
-    "next": "16.4.3",
+    "next": "16.5.1",
     "prettier": "3.6.2"
   },
   "packageManager": "pnpm@12.15.0",
